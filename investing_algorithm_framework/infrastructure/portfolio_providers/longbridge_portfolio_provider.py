@@ -1,3 +1,5 @@
+import json
+
 from investing_algorithm_framework.domain import PortfolioProvider, Position
 from investing_algorithm_framework.infrastructure.longbridge import (
     submission_marker, us_symbol,
@@ -21,14 +23,22 @@ class LongbridgePortfolioProvider(PortfolioProvider):
         # as a missing or canceled order.
         # SQLite's INTEGER external_id column reloads numeric broker IDs as
         # ints; the SDK requires the original string at its API boundary.
-        result = update_order(
-            order, self.client.trade.order_detail(str(order.external_id))
-        )
+        broker_id = str(order.external_id)
+        result = update_order(order, self.client.trade.order_detail(broker_id))
         # A persisted local order now identifies this broker submission.
         if self.config:
-            submission_marker(self.config, order.target_symbol).unlink(
-                missing_ok=True
-            )
+            marker = submission_marker(self.config, order.target_symbol)
+            try:
+                record = json.loads(marker.read_text())
+            except (FileNotFoundError, ValueError):
+                # An incomplete submission still blocks entries via its marker.
+                pass
+            else:
+                if (
+                    isinstance(record, dict)
+                    and str(record.get("order_id")) == broker_id
+                ):
+                    marker.unlink(missing_ok=True)
         return result
 
     def get_position(self, portfolio, symbol, market_credential):

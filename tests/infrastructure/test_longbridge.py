@@ -225,6 +225,7 @@ def test_timeout_blocks_resubmission_after_restart(client, portfolio):
     client.trade.submit_order.side_effect = TimeoutError("uncertain")
     with pytest.raises(TimeoutError):
         make_executor(client).execute_order(portfolio, make_order(), None)
+    assert client.entry_blockers == ["Unreconciled Longbridge submission for SPY.US"]
     client.trade.submit_order.side_effect = None
     with pytest.raises(OperationalException, match="Unreconciled"):
         make_executor(client).execute_order(portfolio, make_order(), None)
@@ -242,6 +243,23 @@ def test_persisted_order_reconciliation_clears_submission_marker(
     provider.get_order(portfolio, order, None)
     assert not list((client.resource_directory /
                      "longbridge_submissions").glob("*.json"))
+
+
+def test_order_sync_preserves_another_submission_marker(client, portfolio):
+    executor = make_executor(client)
+    order = executor.execute_order(portfolio, make_order(), None)
+    marker, = (client.resource_directory / "longbridge_submissions").glob("*.json")
+    marker.write_text('{"order_id": "unrelated-order"}')
+    provider = LongbridgePortfolioProvider(client)
+    provider.config = executor.config
+    client.trade.order_detail.return_value = detail()
+
+    assert provider.get_order(portfolio, order, None).external_id == "broker-1"
+    assert marker.exists()
+    client.trade.order_detail.return_value.order_id = "unrelated-order"
+    with pytest.raises(OperationalException, match="another order ID"):
+        provider.get_order(portfolio, order, None)
+    assert marker.exists()
 
 
 @pytest.mark.parametrize("broker,expected", [
@@ -282,6 +300,14 @@ def test_fee_and_pending_cancel(client, portfolio):
     )
     assert order.status == "OPEN" and order.filled == 2
     assert order.order_fee == 1.25
+    assert order.metadata["longbridge_cancel_pending"]
+    # A later cancellation check must not send a duplicate request.
+    restored = Order.from_dict(order.to_dict())
+    assert make_executor(client).cancel_order(portfolio, restored, None) is restored
+    client.trade.cancel_order.assert_called_once_with("broker-1")
+    canceled = update_order(restored, detail(api.OrderStatus.Canceled, "2", "101"))
+    assert canceled.status == "CANCELED"
+    assert "longbridge_cancel_pending" not in canceled.metadata
 
 
 def test_numeric_order_id_cancel_uses_sdk_string_ids(client, portfolio):

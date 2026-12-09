@@ -5,6 +5,7 @@ import math
 
 from . import us_symbol
 from .execution import LongbridgeLimitExecutor
+from .ledger import held_equity_positions
 from .runtime import WORKING
 
 logger = logging.getLogger(__name__)
@@ -32,10 +33,12 @@ def portfolio_risk(context):
         available[symbol] = available.get(symbol, 0) + float(
             trade.available_amount
         )
+    orders = context.get_orders(market="LONGBRIDGE")
     positions = {
-        us_symbol(p.symbol): float(p.amount)
-        for p in context.get_positions(market="LONGBRIDGE")
-        if p.symbol != "USD" and p.amount != 0
+        us_symbol(symbol): amount
+        for symbol, amount in held_equity_positions(
+            context.get_positions(market="LONGBRIDGE"), orders
+        ).items()
     }
     if not set(positions).issubset(occupied) or any(
         q < 0 for q in positions.values()
@@ -44,7 +47,7 @@ def portfolio_risk(context):
     # 挂出卖单只预留数量，实际成交前持仓仍承受风险，不能提前释放组合额度。
     for symbol, distance in distances.items():
         risk += max(positions.get(symbol, 0), available[symbol]) * distance
-    for order in context.get_orders(market="LONGBRIDGE"):
+    for order in orders:
         if order.status not in WORKING or order.order_side != "BUY":
             continue
         occupied.add(us_symbol(order.target_symbol))

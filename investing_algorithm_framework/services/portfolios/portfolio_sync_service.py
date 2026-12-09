@@ -33,7 +33,8 @@ class PortfolioSyncService(AbstractPortfolioSyncService):
         portfolio_repository,
         portfolio_configuration_service,
         market_credential_service,
-        portfolio_provider_lookup
+        portfolio_provider_lookup,
+        check_initialized_cash=True,
     ):
         self.trade_service = trade_service
         self.configuration_service = configuration_service
@@ -43,6 +44,7 @@ class PortfolioSyncService(AbstractPortfolioSyncService):
         self.market_credential_service = market_credential_service
         self.portfolio_configuration_service = portfolio_configuration_service
         self.portfolio_provider_lookup = portfolio_provider_lookup
+        self.check_initialized_cash = check_initialized_cash
 
     def sync_unallocated(self, portfolio):
         """
@@ -72,6 +74,10 @@ class PortfolioSyncService(AbstractPortfolioSyncService):
         Returns:
             Portfolio object
         """
+        if portfolio.initialized and not self.check_initialized_cash:
+            # The caller reconciles account cash separately before entries.
+            return portfolio
+
         market_credential = self.market_credential_service.get(
             portfolio.market
         )

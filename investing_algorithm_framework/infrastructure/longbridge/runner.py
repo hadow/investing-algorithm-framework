@@ -2,17 +2,23 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import fcntl
+import errno
 import json
 import math
+import os
 from pathlib import Path
 import time
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 from . import us_symbol
 from .runtime import WORKING, atomic_json
 
 
-def configure_app(client, resource_directory, capital):
+def configure_app(client, resource_directory, capital, *, order_executor=None):
     """绑定账户环境和资金，复用行情连接、成交同步及异常隔离。"""
     from investing_algorithm_framework import (
         LongbridgeOrderExecutor,
@@ -41,7 +47,9 @@ def configure_app(client, resource_directory, capital):
     atomic_json(binding, identity)
     app = create_app(config={RESOURCE_DIRECTORY: str(resource_directory)})
     app.add_market_credential(client.credential)
-    app.add_order_executor(LongbridgeOrderExecutor(client))
+    if order_executor is None:
+        order_executor = LongbridgeOrderExecutor(client)
+    app.add_order_executor(order_executor)
     app.add_portfolio_provider(IsolatedPortfolioProvider(client))
     app.add_data_provider(IsolatedOHLCVProvider(client))
     app.add_data_provider(IsolatedTickerProvider(client))
@@ -63,15 +71,26 @@ def single_runner(directory):
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "runner.lock").open("a") as handle:
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
+            if os.name == "nt":
+                # Windows 锁定从文件指针开始的一字节（允许超过文件尾）；统一锁第 0 字节。
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
             raise RuntimeError(
                 "A portfolio runner already owns this directory"
             ) from exc
         try:
             yield
         finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            if os.name == "nt":
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def retained_symbols(client, app, directory):

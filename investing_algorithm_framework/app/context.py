@@ -167,6 +167,7 @@ class Context:
         sync=True,
         validate_symbol=False,
         stop_price=None,
+        metadata=None,
     ) -> Order:
         """
         Function to create an order. This function will create an order
@@ -188,6 +189,7 @@ class Context:
               validates that target_symbol is not the trading_symbol.
             stop_price: Required for STOP and STOP_LIMIT order types.
               The trigger price at which the order activates.
+            metadata: Optional strategy data stored with the order.
 
         Returns:
             The order created
@@ -209,6 +211,8 @@ class Context:
 
         if stop_price is not None:
             order_data["stop_price"] = stop_price
+        if metadata is not None:
+            order_data["metadata"] = metadata
 
         if BACKTESTING_FLAG in self.configuration_service.config \
                 and self.configuration_service.config[BACKTESTING_FLAG]:

@@ -1,5 +1,6 @@
 """Cash US equity orders through Longbridge's official SDK."""
 
+from datetime import datetime, timezone
 from decimal import Decimal
 import json
 import os
@@ -18,6 +19,9 @@ from investing_algorithm_framework.infrastructure.longbridge import (
     submission_marker,
     us_symbol,
 )
+from investing_algorithm_framework.infrastructure.longbridge.runtime import (
+    atomic_json,
+)
 
 
 def update_order(order, detail):
@@ -34,9 +38,20 @@ def update_order(order, detail):
         raise OperationalException(
             "Longbridge returned an unknown order status"
         )
+    if (
+        order.external_id is not None
+        and str(detail.order_id) != str(order.external_id)
+    ):
+        raise OperationalException("Longbridge returned another order ID")
     data = order.to_dict()
     data["metadata"] = dict(order.metadata or {})
     order = Order.from_dict(data)
+    if detail.status in (
+        api.OrderStatus.WaitToCancel, api.OrderStatus.PendingCancel,
+    ):
+        order.metadata["longbridge_cancel_pending"] = True
+    else:
+        order.metadata.pop("longbridge_cancel_pending", None)
     previous_filled = Decimal(str(order.filled or 0))
     filled = detail.executed_quantity
     if filled < previous_filled:
@@ -73,9 +88,14 @@ def update_order(order, detail):
 
 
 class LongbridgeOrderExecutor(OrderExecutor):
-    def __init__(self, client, priority=1):
+    def __init__(
+        self, client, priority=1, *, paper_stop_orders=False,
+        paper_stop_buy_day_only=False,
+    ):
         super().__init__(priority=priority)
         self.client = client
+        self.paper_stop_orders = paper_stop_orders
+        self.paper_stop_buy_day_only = paper_stop_buy_day_only
 
     def supports_market(self, market):
         return market.upper() == "LONGBRIDGE"
@@ -90,7 +110,11 @@ class LongbridgeOrderExecutor(OrderExecutor):
         kind = OrderType.from_value(order.order_type)
         if side not in (OrderSide.BUY, OrderSide.SELL):
             raise OperationalException("Phase one supports long-only BUY/SELL")
-        if kind not in (OrderType.LIMIT, OrderType.MARKET):
+        conditional = (
+            kind == OrderType.STOP and self.paper_stop_orders
+            and self.client.paper
+        )
+        if kind not in (OrderType.LIMIT, OrderType.MARKET) and not conditional:
             raise OperationalException(
                 "Phase one supports LIMIT/MARKET orders"
             )
@@ -105,7 +129,10 @@ class LongbridgeOrderExecutor(OrderExecutor):
             )
         api = sdk()
         kwargs = {}
+        broker_type = api.OrderType.MO
+        time_in_force = api.TimeInForceType.Day
         if kind == OrderType.LIMIT:
+            broker_type = api.OrderType.LO
             price = Decimal(str(order.price))
             if not price.is_finite() or price <= 0:
                 raise OperationalException(
@@ -122,6 +149,32 @@ class LongbridgeOrderExecutor(OrderExecutor):
             )
             if available < quantity:
                 raise OperationalException("Insufficient sellable shares")
+        if conditional:
+            from ..longbridge.execution import is_tradable_quote
+
+            trigger = Decimal(str(order.get_stop_price() or 0))
+            if not trigger.is_finite() or trigger <= 0:
+                raise OperationalException(
+                    "A positive stop trigger price is required"
+                )
+            quote = self.client.get_quote(symbol)
+            latest = Decimal(str(quote.last_done or 0))
+            # MIT 按提交时触发价相对最新成交价的位置决定方向。越过后再挂，
+            # 会把突破买单变成回落买单，或把保护卖单变成反弹卖单。
+            if (
+                not is_tradable_quote(quote, datetime.now(timezone.utc))
+                or not latest.is_finite() or latest <= 0
+                or (side == OrderSide.BUY and trigger <= latest)
+                or (side == OrderSide.SELL and trigger >= latest)
+            ):
+                raise OperationalException(
+                    "Longbridge STOP requires a fresh quote on the correct side"
+                )
+            kwargs["trigger_price"] = trigger
+            broker_type = api.OrderType.MIT
+            # 轮动组合的买单当天有效。保护卖单需跨日保留，避免程序离线时仓位失去保护。
+            if side == OrderSide.SELL or not self.paper_stop_buy_day_only:
+                time_in_force = api.TimeInForceType.GoodTilCanceled
         marker = submission_marker(self.config, symbol)
         request_id = str(
             uuid5(
@@ -151,41 +204,43 @@ class LongbridgeOrderExecutor(OrderExecutor):
             json.dump(record, handle)
             handle.flush()
             os.fsync(handle.fileno())
-        response = self.client.trade.submit_order(
-            symbol=symbol,
-            order_type=(
-                api.OrderType.LO
-                if kind == OrderType.LIMIT
-                else api.OrderType.MO
-            ),
-            side=(
-                api.OrderSide.Buy
-                if side == OrderSide.BUY
-                else api.OrderSide.Sell
-            ),
-            submitted_quantity=quantity,
-            time_in_force=api.TimeInForceType.Day,
-            outside_rth=api.OutsideRTH.RTHOnly,
-            remark="IAF strategy",
-            client_request_id=request_id,
-            **kwargs,
+        broker_side = (
+            api.OrderSide.Buy if side == OrderSide.BUY else api.OrderSide.Sell
         )
-        # Persist the acceptance before any further network calls. A failed
-        # immediate detail lookup must not turn an accepted order into a retry.
-        order.external_id = response.order_id
+        try:
+            response = self.client.trade.submit_order(
+                symbol=symbol,
+                order_type=broker_type,
+                side=broker_side,
+                submitted_quantity=quantity,
+                time_in_force=time_in_force,
+                outside_rth=api.OutsideRTH.RTHOnly,
+                remark="IAF strategy",
+                client_request_id=request_id,
+                **kwargs,
+            )
+            if not response.order_id:
+                raise OperationalException("Longbridge returned no order ID")
+            record["order_id"] = response.order_id
+            atomic_json(marker, record)
+        except Exception:
+            self.client.__dict__.setdefault("entry_blockers", []).append(
+                f"Unreconciled Longbridge submission for {symbol}"
+            )
+            raise
+
+        # Preserve acceptance independently of subsequent order-detail calls.
+        order.external_id = record["order_id"]
         order.status = OrderStatus.OPEN.value
         order.filled = 0
         order.remaining = order.amount
-        record["order_id"] = response.order_id
-        with marker.open("w") as handle:
-            json.dump(record, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
         return order
 
     def cancel_order(self, portfolio, order, market_credential):
         if not self.client.trading_enabled:
             raise OperationalException("Longbridge trading is disabled")
+        if order.metadata.get("longbridge_cancel_pending"):
+            return order
         self.client.trade.cancel_order(str(order.external_id))
         # Cancel API acknowledges a request; only order_detail confirms it.
         return update_order(

@@ -144,7 +144,10 @@ class RuntimeControls:
         """
         if not self.client.trading_enabled:
             raise RuntimeError("Runtime cancellation requires trading mode")
-        if order.id in self._cancelled_this_tick:
+        if (
+            order.id in self._cancelled_this_tick
+            or order.metadata.get("longbridge_cancel_pending")
+        ):
             return
         if order.status == "OPEN" and order.external_id:
             self._cancelled_this_tick.add(order.id)
@@ -226,7 +229,7 @@ class RuntimeControls:
                     self.status["risk_check"] = "outside_regular_session"
                     continue
                 quote = self.client.get_quote(strategy.symbols[0])
-                if not is_tradable_quote(quote, now):
+                if not is_tradable_quote(quote, self.clock()):
                     self.status["risk_check"] = "quote_stale_or_suspended"
                     continue
                 frame = data.get(strategy.data_key)

@@ -6,6 +6,25 @@ import math
 from pathlib import Path
 import sqlite3
 
+from .runtime import WORKING
+
+
+def held_equity_positions(positions, orders):
+    """Include shares reserved by working sell orders in the held position."""
+    held = {
+        position.symbol: float(position.amount)
+        for position in positions
+        if position.symbol != "USD" and position.amount != 0
+    }
+    for order in orders:
+        if (
+            order.status in WORKING and order.order_side == "SELL"
+            and getattr(order, "external_id", None) and order.remaining > 0
+        ):
+            symbol = order.target_symbol
+            held[symbol] = held.get(symbol, 0) + float(order.remaining)
+    return held
+
 
 def read_peer_ledgers(directories, own_directory, paper):
     positions, order_ids, cash, issues = {}, set(), 0.0, []
@@ -59,12 +78,18 @@ def read_peer_ledgers(directories, own_directory, paper):
                     )
                 if symbol != "USD" and quantity != 0:
                     positions[symbol] = positions.get(symbol, 0) + quantity
-            for external_id, status in connection.execute(
-                "SELECT external_id, status FROM orders"
-            ):
+            orders = connection.execute(
+                "SELECT external_id, status, order_side, target_symbol, "
+                "remaining FROM orders"
+            )
+            for external_id, status, side, symbol, remaining in orders:
                 if external_id:
                     order_ids.add(str(external_id))
-                elif status in ("CREATED", "OPEN"):
+                    if status in WORKING and side == "SELL" and remaining > 0:
+                        positions[symbol] = (
+                            positions.get(symbol, 0) + remaining
+                        )
+                elif status in WORKING:
                     issues.append(
                         "Peer ledger has a submission without broker ID"
                     )
