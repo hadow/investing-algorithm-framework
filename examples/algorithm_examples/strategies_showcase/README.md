@@ -44,6 +44,7 @@ possible and what would be needed to make it possible.
 | 08 | [dca_accumulation](./08_dca_accumulation) | ✅ | Scheduled fixed-size buys (dollar-cost averaging). |
 | 27 | [supertrend_rsi](./27_supertrend_rsi) | ✅ | Alorse Pine signals, CSV research, daily stock selection and shared Longbridge portfolio risk. |
 | 30 | [bill_williams_fractal](./30_bill_williams_fractal) | 🟢 | Five-dimension fractal breakout, local OHLCV replay and native Longbridge paper stop orders for long positions. |
+| 31 | [supertrend_rsi_adaptive](./31_supertrend_rsi_adaptive) | 🟢 | Adaptive trend pullbacks, shared portfolio risk, and auditable Longbridge historical replay and local paper simulation. |
 
 ### 2. Portfolio construction strategies
 

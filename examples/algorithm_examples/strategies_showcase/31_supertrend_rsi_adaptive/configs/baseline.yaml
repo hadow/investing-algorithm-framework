@@ -1,0 +1,6 @@
+strategy:
+  variant: baseline
+supertrend:
+  ltf: {atr_period: 10, multiplier: 3.0}
+exit:
+  initial_stop_mode: atr

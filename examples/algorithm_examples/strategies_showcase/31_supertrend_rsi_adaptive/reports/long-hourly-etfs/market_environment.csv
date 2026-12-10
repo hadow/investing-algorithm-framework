@@ -1,0 +1,10 @@
+environment,volatility,sessions,compounded_daily_returns,mean_return
+bear,high,255,0.0,0.0
+bear,low,48,0.0,0.0
+bear,unknown,3,0.0,0.0
+bull,high,180,-0.00805634905467112,-4.483581270690966e-05
+bull,low,512,0.002669408959626418,5.288722776364578e-06
+sideways,high,488,0.013464424449455281,2.7469304220498657e-05
+sideways,low,479,0.011173915763828868,2.3246167356263465e-05
+sideways,unknown,7,0.0,0.0
+unknown,unknown,42,0.0,0.0

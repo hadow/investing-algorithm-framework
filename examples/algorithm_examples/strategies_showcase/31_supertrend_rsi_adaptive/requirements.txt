@@ -1,0 +1,4 @@
+exchange-calendars==4.13.4
+matplotlib>=3.8
+PyYAML>=6
+pyarrow>=16

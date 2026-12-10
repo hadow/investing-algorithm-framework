@@ -1,0 +1,21 @@
+order_id,symbol,side,timestamp,status,reason,order_quantity,cumulative_fill
+1,QQQ.US,buy,2026-08-12 14:30:00+00:00,submitted,entry,27,0
+1,QQQ.US,buy,2026-08-12 14:30:00+00:00,filled,entry,27,27
+2,SPY.US,buy,2026-08-12 14:30:00+00:00,submitted,entry,25,0
+2,SPY.US,buy,2026-08-12 14:30:00+00:00,filled,entry,25,25
+3,QQQ.US,sell,2026-08-18 13:30:00+00:00,submitted,gap_stop,27,0
+3,QQQ.US,sell,2026-08-18 13:30:00+00:00,filled,gap_stop,27,27
+4,SPY.US,sell,2026-08-18 13:30:00+00:00,submitted,gap_stop,25,0
+4,SPY.US,sell,2026-08-18 13:30:00+00:00,filled,gap_stop,25,25
+5,SPY.US,buy,2026-09-28 16:30:00+00:00,submitted,entry,25,0
+5,SPY.US,buy,2026-09-28 16:30:00+00:00,filled,entry,25,25
+6,SPY.US,sell,2026-09-29 15:30:00+00:00,submitted,stop,25,0
+6,SPY.US,sell,2026-09-29 15:30:00+00:00,filled,stop,25,25
+7,QQQ.US,buy,2026-10-21 15:30:00+00:00,submitted,entry,27,0
+7,QQQ.US,buy,2026-10-21 15:30:00+00:00,filled,entry,27,27
+8,QQQ.US,sell,2026-10-22 13:30:00+00:00,submitted,gap_stop,27,0
+8,QQQ.US,sell,2026-10-22 13:30:00+00:00,filled,gap_stop,27,27
+9,SPY.US,buy,2026-11-04 15:30:00+00:00,submitted,entry,25,0
+9,SPY.US,buy,2026-11-04 15:30:00+00:00,filled,entry,25,25
+10,SPY.US,sell,2026-11-05 15:30:00+00:00,submitted,stop,25,0
+10,SPY.US,sell,2026-11-05 15:30:00+00:00,filled,stop,25,25

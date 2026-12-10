@@ -1,0 +1,7 @@
+symbol,timeframe,expected_bars,actual_bars,missing_bars,scheduled_shortened_bars,accept_shortened,data_coverage
+QQQ.US,60m,12033,12033,0,2014,False,1.0
+QQQ.US,240m,1997,1997,0,2014,False,1.0
+QQQ.US,1440m,2014,2014,0,0,False,1.0
+SPY.US,60m,12033,12027,6,2014,False,0.99950137122912
+SPY.US,240m,1997,1996,1,2014,False,0.99949924887331
+SPY.US,1440m,2014,2013,1,0,False,0.9995034756703078

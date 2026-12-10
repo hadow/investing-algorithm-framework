@@ -1,0 +1,5 @@
+strategy:
+  variant: pullback
+execution:
+  mode: paper
+  fill_model: spread_proxy

@@ -1,0 +1,14 @@
+strategy:
+  variant: multi_timeframe_regime
+timeframes:
+  trend: 60m
+  signal: 5m
+  execution: 1m
+regime:
+  mode: er_and_flip_count
+  timing: entry
+execution:
+  mode: backtest
+  fill_model: next_bar_open
+  fee_bps: 1
+  slippage_bps: 5

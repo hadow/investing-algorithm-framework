@@ -1,0 +1,11 @@
+strategy:
+  variant: pullback
+timeframes:
+  execution: 1h
+  signal: 1h
+  trend: 4h
+  accept_shortened: false
+supertrend:
+  ltf: {atr_period: 10, multiplier: 3.0}
+session:
+  allow_overnight: true

@@ -1,0 +1,9 @@
+order_id,symbol,side,timestamp,status,reason,order_quantity,cumulative_fill
+1,SMH.US,buy,2025-05-06 15:30:00+00:00,submitted,entry,92,0
+1,SMH.US,buy,2025-05-06 15:30:00+00:00,filled,entry,92,92
+2,SMH.US,sell,2025-05-19 13:30:00+00:00,submitted,gap_stop,92,0
+2,SMH.US,sell,2025-05-19 13:30:00+00:00,filled,gap_stop,92,92
+3,GOOGL.US,buy,2025-11-12 18:30:00+00:00,submitted,entry,71,0
+3,GOOGL.US,buy,2025-11-12 18:30:00+00:00,filled,entry,71,71
+4,GOOGL.US,sell,2025-11-13 14:30:00+00:00,submitted,gap_stop,71,0
+4,GOOGL.US,sell,2025-11-13 14:30:00+00:00,filled,gap_stop,71,71

@@ -1,0 +1,123 @@
+{
+  "strategy": {
+    "name": "ST_RSI_Adaptive_Pullback",
+    "variant": "pullback",
+    "direction": "long_only",
+    "deep_pullback": false
+  },
+  "timeframes": {
+    "trend": "4h",
+    "signal": "1h",
+    "execution": "1h",
+    "accept_shortened": false
+  },
+  "supertrend": {
+    "htf": {
+      "atr_period": 10,
+      "multiplier": 3.0
+    },
+    "ltf": {
+      "atr_period": 10,
+      "multiplier": 3.0
+    },
+    "slow": {
+      "atr_period": 21,
+      "multiplier": 3.5
+    },
+    "fast": {
+      "atr_period": 10,
+      "multiplier": 2.0
+    }
+  },
+  "rsi": {
+    "period": 14,
+    "pullback_lower": 40,
+    "pullback_upper": 50,
+    "recovery_threshold": 50,
+    "invalidation_threshold": 35,
+    "deep_lower": 30,
+    "deep_upper": 45,
+    "deep_recovery": 50,
+    "deep_invalidation": 25,
+    "confirmation_threshold": 55,
+    "confirmation_invalidation": 35
+  },
+  "pullback": {
+    "max_bars": 10,
+    "confirmation_bars": 3,
+    "require_price_confirmation": true,
+    "rsi_confirmation_bars": 3
+  },
+  "regime": {
+    "mode": "er_and_flip_count",
+    "timing": "entry",
+    "er_period": 20,
+    "er_threshold": 0.3,
+    "adx_period": 14,
+    "adx_threshold": 20,
+    "flip_count_window": 20,
+    "max_flip_count": 2,
+    "cancel_setup": false,
+    "exit_position": false
+  },
+  "exit": {
+    "mode": "supertrend_trailing",
+    "initial_stop_mode": "atr",
+    "stop_atr_buffer": 0.2,
+    "atr_stop_multiple": 1.5,
+    "min_stop_distance_atr": 0.5,
+    "max_stop_distance_atr": 3.0,
+    "target_r": 2.0,
+    "partial_fraction": 0.5,
+    "chandelier_period": 22,
+    "chandelier_multiplier": 3.0,
+    "pivot_left": 2,
+    "pivot_right": 2,
+    "divergence_rsi_exit": 50
+  },
+  "risk": {
+    "capital": 100000,
+    "risk_per_trade": 0.005,
+    "max_position_weight": 0.2,
+    "max_open_positions": 5,
+    "max_portfolio_heat": 0.025,
+    "max_sector_weight": 0.4,
+    "max_daily_loss": 0.02,
+    "max_consecutive_losses": 3,
+    "cooldown_bars": 5,
+    "allow_leverage": false,
+    "lot_size": 1
+  },
+  "universe": {
+    "dynamic": false,
+    "benchmark": "SPY.US",
+    "min_price": 10,
+    "min_average_dollar_volume": 50000000,
+    "average_volume_period": 20,
+    "min_atr_pct": 0.015,
+    "max_atr_pct": 0.06,
+    "atr_period": 14,
+    "relative_strength_period": 20,
+    "relative_strength_percentile": 0.7,
+    "ema_period": 50,
+    "max_symbols": 40
+  },
+  "execution": {
+    "mode": "backtest",
+    "fill_model": "next_bar_open",
+    "fee_bps": 1,
+    "slippage_bps": 5,
+    "spread_bps": 4,
+    "impact_bps": 0,
+    "delay_bars": 0,
+    "order_timeout_bars": 3,
+    "participation": 1.0
+  },
+  "session": {
+    "timezone": "America/New_York",
+    "entry_delay_minutes": 15,
+    "stop_entry_before_close_minutes": 30,
+    "force_exit_before_close_minutes": 5,
+    "allow_overnight": true
+  }
+}

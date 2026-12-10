@@ -1,0 +1,25 @@
+{
+  "files": [
+    {
+      "path": "examples\\algorithm_examples\\strategies_showcase\\31_supertrend_rsi_adaptive\\resources\\etf-history\\minutes-through-2026-12-08.parquet",
+      "sha256": "60637e33ec1988186e06296fa5e6b51e32eb6a0c4a2585f8445c2c26449bb9ac"
+    },
+    {
+      "path": "examples\\algorithm_examples\\strategies_showcase\\31_supertrend_rsi_adaptive\\configs\\research.yaml",
+      "sha256": "a457e8763c94645252def0951e6c651b6a72317919ef1fd2c238a949e696e1e6"
+    },
+    {
+      "path": "examples\\algorithm_examples\\strategies_showcase\\31_supertrend_rsi_adaptive\\research_inputs\\corporate_actions.csv",
+      "sha256": "3b696b02864690808ed6c2f9135c28c0881b6470dec44aa92faa4f8a70d98a4e"
+    }
+  ],
+  "requested_symbols": [
+    "SPY.US",
+    "QQQ.US"
+  ],
+  "execution_mode": "backtest",
+  "start": null,
+  "end": null,
+  "source_minutes": 1,
+  "membership": "fixed_candidates"
+}

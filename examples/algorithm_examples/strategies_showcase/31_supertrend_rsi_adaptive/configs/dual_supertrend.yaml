@@ -1,0 +1,5 @@
+strategy:
+  variant: dual_supertrend
+supertrend:
+  slow: {atr_period: 21, multiplier: 3.5}
+  fast: {atr_period: 10, multiplier: 2.0}

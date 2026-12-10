@@ -1,0 +1,39 @@
+{
+  "files": [
+    {
+      "path": "examples\\algorithm_examples\\strategies_showcase\\31_supertrend_rsi_adaptive\\resources\\stocks-history\\hourly.parquet",
+      "sha256": "4fe926b1d70461cefbd6d74ea3c71be09c8aebdf283315505b3c2e3b314dabd8"
+    },
+    {
+      "path": "examples\\algorithm_examples\\strategies_showcase\\31_supertrend_rsi_adaptive\\configs\\research_hourly.yaml",
+      "sha256": "d01317f26497db8d62e4ee5504b66bcc08aee75c02187f363d1e2edadc111593"
+    },
+    {
+      "path": "examples\\algorithm_examples\\strategies_showcase\\31_supertrend_rsi_adaptive\\research_inputs\\corporate_actions.csv",
+      "sha256": "3b696b02864690808ed6c2f9135c28c0881b6470dec44aa92faa4f8a70d98a4e"
+    }
+  ],
+  "requested_symbols": [
+    "SPY.US",
+    "QQQ.US",
+    "IWM.US",
+    "AAPL.US",
+    "MSFT.US",
+    "GOOGL.US",
+    "AMZN.US",
+    "META.US",
+    "NVDA.US",
+    "AMD.US",
+    "TSLA.US",
+    "PLTR.US",
+    "XLK.US",
+    "SMH.US",
+    "XLF.US",
+    "XLE.US"
+  ],
+  "execution_mode": "backtest",
+  "start": null,
+  "end": null,
+  "source_minutes": 60,
+  "membership": "fixed_candidates"
+}

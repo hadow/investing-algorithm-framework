@@ -1,0 +1,9 @@
+strategy:
+  variant: multi_timeframe_regime
+timeframes:
+  trend: 4h
+  signal: 15m
+  execution: 1m
+  accept_shortened: false
+session:
+  allow_overnight: true

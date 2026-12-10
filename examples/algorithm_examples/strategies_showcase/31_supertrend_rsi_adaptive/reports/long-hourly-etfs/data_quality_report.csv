@@ -1,0 +1,3 @@
+symbol,timeframe,start_date,end_date,expected_bars,actual_bars,missing_bars,duplicate_bars,out_of_order_bars,off_grid_bars,invalid_bars,conflicting_duplicates,data_coverage
+QQQ.US,60m,2018-12-03,2026-12-08,14047,14047,0,0,0,24,0,0,1.0
+SPY.US,60m,2018-12-03,2026-12-08,14047,14040,7,0,0,24,0,0,0.9995016729550794

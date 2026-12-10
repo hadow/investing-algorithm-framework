@@ -6,6 +6,33 @@ import math
 import numpy as np
 
 
+class WilderAverage:
+    """支持逐根更新的 Wilder 平均，种子使用首批有效样本的算术平均。"""
+
+    def __init__(self, period):
+        if period < 1:
+            raise ValueError("Wilder period must be positive")
+        self.period = period
+        self.reset()
+
+    def reset(self):
+        self.value = None
+        self._count = 0
+        self._sum = 0.0
+
+    def update(self, value):
+        if not math.isfinite(value):
+            return None
+        if self.value is None:
+            self._count += 1
+            self._sum += value
+            if self._count == self.period:
+                self.value = self._sum / self.period
+        else:
+            self.value = (self.value * (self.period - 1) + value) / self.period
+        return self.value
+
+
 def rma(values, period):
     """计算 ATR 和 RSI 共用的 Wilder 递归平滑序列。
 
@@ -16,19 +43,11 @@ def rma(values, period):
     返回与输入等长的数组，调用方据此保持所有指标与 K 线索引逐根对齐。
     """
     result = np.full(len(values), np.nan)
-    samples = []
-    previous = np.nan
+    average = WilderAverage(period)
     for index, value in enumerate(values):
-        if not math.isfinite(value):
-            continue
-        if math.isnan(previous):
-            samples.append(value)
-            if len(samples) < period:
-                continue
-            previous = sum(samples) / period
-        else:
-            previous = (previous * (period - 1) + value) / period
-        result[index] = previous
+        smoothed = average.update(value)
+        if smoothed is not None:
+            result[index] = smoothed
     return result
 
 
