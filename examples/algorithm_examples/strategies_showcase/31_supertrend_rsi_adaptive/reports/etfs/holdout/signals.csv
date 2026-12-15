@@ -1,0 +1,2 @@
+symbol,timestamp,reference,stop,atr,efficiency,recovery,regime,setup_start,setup_low,setup_high,setup_min_rsi,setup_bars
+QQQ.US,2026-11-25 15:00:00+00:00,618.235,612.5549160648857,3.7867226234095837,0.05850445563734981,8.520217401615454,Trending,,,,,

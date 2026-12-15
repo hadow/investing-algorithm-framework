@@ -1,0 +1,28 @@
+# 全市场候选取长桥港股名单。下方名单用于给已知标的映射行业。
+candidate_source: hk_market
+refresh_at: "08:45"
+lookback_days: 140
+minimum_complete_sessions: 60
+max_symbols: 100
+max_per_sector: 3
+minimum_price_hkd: 5
+min_average_turnover_hkd: 40000000
+minimum_atr_pct: 0.012
+maximum_atr_pct: 0.08
+minimum_efficiency: 0.0
+minimum_excess_return: 0.0
+relative_strength_percentile: 0.50
+one_lot_risk_atr: 0.50
+candidates:
+  中国及港股ETF: [2800, 2822, 2828, 3033, 3067, 3110]
+  银行: [5, 11, 939, 1398, 2388, 3968, 3988]
+  保险及金融服务: [388, 1299, 2318, 2628]
+  互联网: [700, 1024, 3690, 9618, 9888, 9988, 9999]
+  科技硬件: [669, 981, 992, 1810, 2382]
+  能源及资源: [386, 857, 883, 1088, 2899]
+  汽车: [175, 1211, 2015, 9866, 9868]
+  医疗: [1093, 1177, 2269, 6160]
+  消费: [27, 288, 291, 322, 1876, 1928, 2020, 2319, 2331]
+  地产及REIT: [12, 16, 688, 823, 960, 1109]
+  公用事业及交通: [2, 3, 6, 66, 316, 1038]
+  电讯: [762, 941]

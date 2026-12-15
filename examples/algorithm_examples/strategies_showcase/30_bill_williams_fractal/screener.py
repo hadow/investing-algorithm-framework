@@ -15,6 +15,7 @@ from investing_algorithm_framework.infrastructure.data_providers.longbridge impo
 from investing_algorithm_framework.infrastructure.longbridge import (
     NEW_YORK, us_calendar, us_session_close, us_symbol, us_trading_dates,
 )
+from investing_algorithm_framework.infrastructure.longbridge.history_fallback import yahoo_us_intraday
 from investing_algorithm_framework.infrastructure.longbridge.runtime import atomic_json
 from investing_algorithm_framework.infrastructure.longbridge.selection import SelectionSource, normalize_daily
 
@@ -22,11 +23,13 @@ if __package__:
     from .candidate_universe import discover_candidates
     from .paper_app import DIRECTORY, paper_settings
     from .profitunity.config import PROFILES, settings_payload
+    from .profitunity.indicators.ohlc import OHLC_BOUNDS_ERROR, OHLCBoundsError
     from .profitunity.universe.screener import CandidateRejected, ScanRules, fractal_candidate, rank_pool
 else:
     from candidate_universe import discover_candidates
     from paper_app import DIRECTORY, paper_settings
     from profitunity.config import PROFILES, settings_payload
+    from profitunity.indicators.ohlc import OHLC_BOUNDS_ERROR, OHLCBoundsError
     from profitunity.universe.screener import CandidateRejected, ScanRules, fractal_candidate, rank_pool
 
 
@@ -87,24 +90,48 @@ def history_grid(client, cutoff, count):
     return grid, days[-20:]
 
 
+def _confirmed_hourly_frame(candles, grid):
+    # 固定使用目标日前的最后一根小时 K 线，盘中补跑也使用同一历史窗口。
+    bars = candle_frame(candles, pandas=True).loc[:grid[-1]]
+    if not bars.index.equals(grid):
+        raise ValueError("confirmed_hourly_grid_mismatch")
+    return bars
+
+
+def _hourly_candidate(source, symbol, cutoff, grid, settings, rules):
+    bars = _confirmed_hourly_frame(source.signal_candlesticks(symbol, BASE, cutoff, len(grid)), grid)
+    try:
+        return fractal_candidate(bars, settings, rules)
+    except OHLCBoundsError as primary_error:
+        if (symbol, BASE) in source.yahoo_sources:
+            raise
+        try:
+            candles = yahoo_us_intraday(source.client, symbol, BASE, cutoff, len(grid))
+            bars = _confirmed_hourly_frame(candles, grid)
+            source.yahoo_sources.add((symbol, BASE))
+            return fractal_candidate(bars, settings, rules)
+        except CandidateRejected:
+            raise
+        except Exception as fallback_error:
+            detail = str(fallback_error) or type(fallback_error).__name__
+            raise ValueError(f"{primary_error} | yfinance {BASE}: {detail}") from fallback_error
+
+
 def scan(source, candidates, settings, rules, now, window=None):
     target, cutoff = window or pool_window(source.client, now)
     grid, days = history_grid(source.client, cutoff, max(300, settings.minimum_bars))
     passed, rejected, errors = [], {}, {}
     for symbol, group in candidates.items():
         try:
-            # 固定使用目标日前的实际收市时刻，即使盘中补跑，今天的 K 线也不会进入排序。
-            bars = candle_frame(source.signal_candlesticks(symbol, BASE, cutoff, len(grid)), pandas=True)
-            bars = bars.loc[:grid[-1]]
-            if not bars.index.equals(grid):
-                raise ValueError("confirmed_hourly_grid_mismatch")
-            row = fractal_candidate(bars, settings, rules)
+            row = _hourly_candidate(source, symbol, cutoff, grid, settings, rules)
             daily = normalize_daily(source.daily(symbol, days[-1], 25), days[-1])
             if list(daily.index[-20:].tz_convert(NEW_YORK).date) != days:
                 raise ValueError("completed_daily_grid_mismatch")
             turnover = float(daily.DollarVolume.tail(20).mean())
             if turnover < rules.min_turnover:
                 raise CandidateRejected("average_turnover_below_minimum")
+            if "TurnoverSource" in daily:
+                row["turnover_source"] = daily.TurnoverSource.iloc[-1]
             passed.append({**row, "symbol": symbol, "group": group, "turnover": turnover})
         except CandidateRejected as exc:
             rejected[symbol] = str(exc)
@@ -125,9 +152,11 @@ def load_pool(directory, target, cutoff, now, settings):
     path = Path(directory) / f"{target}.json"
     report = json.loads(path.read_text(encoding="utf-8"))
     generated = datetime.fromisoformat(report["generated_at"])
+    snapshot_settings = {"close_trail_atr": None, "momentum_lookback": 0, **report["settings"]}
     if (report["schema_version"] != 1 or report["strategy"] != "bill_williams_fractal"
             or report["time_frame"] != BASE or report["trading_date"] != target.isoformat()
-            or report["data_through"] != cutoff.isoformat() or report["settings"] not in (settings_payload(settings), asdict(settings))
+            or report["data_through"] != cutoff.isoformat()
+            or (report["settings"] != settings_payload(settings) and snapshot_settings != asdict(settings))
             or generated.tzinfo is None or not cutoff <= generated <= now or report["ready"] is not True):
         raise ValueError(f"Unusable fractal pool: {path}")
     symbols = tuple(us_symbol(row["symbol"]) for row in report["selected"])
@@ -180,7 +209,7 @@ def main():
     args.directory = args.directory or pool_directory(cfg.profile)
     load_dotenv(args.env_file, encoding="utf-8-sig")
     client = LongbridgeClient(LongbridgeOAuthCredential(), paper=True, trading_enabled=False, quote_transport="http")
-    source = SelectionSource(client, args.directory)
+    source = SelectionSource(client, args.directory, yahoo_on_quota=True)
     try:
         while True:
             now = datetime.now(timezone.utc)
@@ -192,6 +221,7 @@ def main():
                     report = None
                 if (report is None or report["rules"] != asdict(rules)
                         or report.get("candidate_source", {}).get("config") != universe_spec
+                        or OHLC_BOUNDS_ERROR in report.get("data_errors", {}).values()
                         or (candidates is not None and report["candidates"] != candidates)):
                     base, discovery = candidates, {}
                     if base is None:
@@ -199,6 +229,8 @@ def main():
                                                               min_price=rules.min_price)
                     print(f"{target}: {len(base)} candidates from {universe_spec['mode']}", flush=True)
                     report = scan(source, base, cfg, rules, now, (target, cutoff))
+                    report["yfinance_history"] = sorted(source.yahoo_sources)
+                    source.yahoo_sources.clear()
                     report["candidate_source"] = {"config": universe_spec, **discovery}
                     path = args.directory / f"{target}.json"
                     # 请求故障单独落盘，保留当天已有的有效快照。

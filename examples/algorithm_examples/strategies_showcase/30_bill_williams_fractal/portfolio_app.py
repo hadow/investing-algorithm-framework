@@ -216,7 +216,7 @@ def main():
     ledger = "portfolio" if settings.profile == "pine" else "portfolio-profitunity"
     args.directory = args.directory or DIRECTORY / "resources" / "paper" / ledger
     load_dotenv(args.env_file, encoding="utf-8-sig")
-    client = LongbridgeClient(LongbridgeOAuthCredential(), paper=True, trading_enabled=False)
+    client = LongbridgeClient(LongbridgeOAuthCredential(), paper=True, trading_enabled=False, yahoo_warmup=True)
     try:
         with single_runner(args.directory):
             identity = {"time_frame": BASE, "settings": settings_payload(settings), "budget": budget_data}

@@ -1,0 +1,21 @@
+{
+  "files": [
+    {
+      "path": "examples\\algorithm_examples\\strategies_showcase\\28_anchored_session_vwap\\resources\\three-month-2026-12-04\\minutes.parquet",
+      "sha256": "21d8c4ffe8328aab7193c55a4ea40ee6c5dc7b7a0239705ebea19c63549097fa"
+    },
+    {
+      "path": "examples\\algorithm_examples\\strategies_showcase\\31_supertrend_rsi_adaptive\\configs\\baseline.yaml",
+      "sha256": "bb02336f13db372683be7d45b96451394e4a5139332a2338ff195fcfea1b24a7"
+    }
+  ],
+  "requested_symbols": [
+    "SPY.US",
+    "QQQ.US"
+  ],
+  "execution_mode": "backtest",
+  "start": null,
+  "end": null,
+  "source_minutes": 1,
+  "membership": "fixed_candidates"
+}

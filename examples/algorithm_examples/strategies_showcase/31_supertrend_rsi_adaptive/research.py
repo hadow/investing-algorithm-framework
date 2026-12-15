@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 from random import Random
 from statistics import mean, median, stdev
+from zoneinfo import ZoneInfo
 
 if not __package__:
     import sys
@@ -18,7 +19,6 @@ if not __package__:
 from .backtest import arguments, load
 from .config import ExitMode, FillMode, RegimeMode, RegimeTiming, StopMode, Variant, minutes
 from .engine import Engine
-from .market import NY
 from .reports import COMPARISON_FIELDS, export, metrics, write_csv, write_json
 
 
@@ -53,15 +53,16 @@ def variants(config):
 
 
 class Experiments:
-    def __init__(self, bars, sessions, sectors, symbols, membership, actions=None):
+    def __init__(self, bars, sessions, sectors, symbols, membership, actions=None, lots=None):
         self.bars, self.sessions = bars, sessions
         self.sectors, self.symbols, self.membership = sectors, symbols, membership
         self.actions = actions or {}
+        self.lots = lots or {}
         self.events = {}
 
     def run(self, config, start=None, end=None, groups=None):
         engine = Engine(config, self.bars, self.sectors, self.symbols if groups is None else groups,
-                        self.membership, self.actions)
+                        self.membership, self.actions, self.lots)
         key = (engine.signal, engine.trend if engine.multi else None, engine.execution,
                config.timeframes.accept_shortened)
         if key not in self.events:
@@ -120,7 +121,7 @@ def benchmark(experiments, config, hold):
     first_opens = defaultdict(dict)
     for symbol in experiments.symbols:
         for bar in experiments.bars.get(symbol, ()):
-            day = bar.start.astimezone(NY).date()
+            day = bar.start.astimezone(ZoneInfo(config.session.timezone)).date()
             closes[day][symbol] = bar.close
             first_opens[day].setdefault(symbol, bar.open)
     positions, marks, receivables = {}, {}, defaultdict(float)
@@ -136,7 +137,8 @@ def benchmark(experiments, config, hold):
         # 以共同起始交易日为基准。没有该日开盘的份额以现金计。
         for symbol, opening in first_opens[days[0]].items():
             price = opening * (1 + slip)
-            amount = floor(allocation / (price * (1 + commission)))
+            lot = experiments.lots.get(symbol, 1)
+            amount = floor(allocation / (price * (1 + commission)) / lot) * lot
             positions[symbol] = amount
             cash -= amount * price * (1 + commission)
             turnover += amount * price
@@ -151,7 +153,7 @@ def benchmark(experiments, config, hold):
         for payable in [payable for payable in receivables if payable <= day]:
             cash += receivables.pop(payable)
         session = experiments.sessions[day]
-        duration = (session.close - session.open).total_seconds()
+        duration = sum((end - start).total_seconds() for start, end in session.segments())
         notional = sum(shares * marks[symbol] for symbol, shares in positions.items())
         equity = cash + notional + sum(receivables.values())
         curve.append({"date": day, "equity": equity, "cash": cash, "notional": notional,
@@ -396,7 +398,7 @@ def market_attribution(experiments, config, output):
     engine, _ = experiments.run(config)
     spy = {}
     for bar in experiments.bars.get(config.universe.benchmark, ()):
-        day = bar.start.astimezone(NY).date()
+        day = bar.start.astimezone(ZoneInfo(config.session.timezone)).date()
         if bar.end == experiments.sessions[day].close:
             spy[day] = bar.close
     most_recent = deque(maxlen=21)
@@ -458,11 +460,11 @@ def main():
     parser = arguments(argparse.ArgumentParser(description=__doc__))
     parser.add_argument("--quick", action="store_true", help="Reduce only the parameter grid and stock stress cases")
     args = parser.parse_args()
-    config, bars, sessions, sectors, symbols, membership, actions = load(args)
+    config, bars, sessions, sectors, symbols, membership, actions, lots = load(args)
     days = sorted(sessions)
     if len(days) < 10:
         raise ValueError("Research requires at least ten trading sessions")
-    suite = Experiments(bars, sessions, sectors, symbols, membership, actions)
+    suite = Experiments(bars, sessions, sectors, symbols, membership, actions, lots)
     cases = variants(config)
     cutoff = days[len(days) // 3]
     calibration = {key: suite.run(cases[key], end=cutoff)[1] for key in FILTERS}

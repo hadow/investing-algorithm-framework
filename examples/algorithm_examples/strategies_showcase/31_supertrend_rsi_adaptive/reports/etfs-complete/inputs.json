@@ -1,0 +1,21 @@
+{
+  "files": [
+    {
+      "path": "examples\\algorithm_examples\\strategies_showcase\\31_supertrend_rsi_adaptive\\resources\\etf-history\\minutes.parquet",
+      "sha256": "6136380c5b642c5f38c5a43519f509edcdc906d7467c44d548918205847474de"
+    },
+    {
+      "path": "examples\\algorithm_examples\\strategies_showcase\\31_supertrend_rsi_adaptive\\configs\\research.yaml",
+      "sha256": "a457e8763c94645252def0951e6c651b6a72317919ef1fd2c238a949e696e1e6"
+    }
+  ],
+  "requested_symbols": [
+    "SPY.US",
+    "QQQ.US"
+  ],
+  "execution_mode": "backtest",
+  "start": null,
+  "end": null,
+  "source_minutes": 1,
+  "membership": "fixed_candidates"
+}

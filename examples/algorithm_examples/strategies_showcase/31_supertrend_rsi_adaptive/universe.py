@@ -32,11 +32,11 @@ class DailyFactors:
         self.count = 0
         self.day = None
 
-    def update(self, day, bar):
+    def update(self, day, bar, *, turnover=None):
         self.day = day
         self.count += 1
         self.closes.append(bar.close)
-        self.turnover.append(bar.close * bar.volume)
+        self.turnover.append(bar.close * bar.volume if turnover is None else turnover)
         self.atr.update(bar)
         self.er.update(bar.close)
         weight = 2 / (self.settings.ema_period + 1)

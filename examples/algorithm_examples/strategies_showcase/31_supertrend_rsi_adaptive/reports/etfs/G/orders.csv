@@ -1,0 +1,5 @@
+order_id,symbol,side,timestamp,status,reason,order_quantity,cumulative_fill
+1,SPY.US,buy,2026-10-08 16:20:00+00:00,submitted,entry,25,0
+1,SPY.US,buy,2026-10-08 16:20:00+00:00,filled,entry,25,25
+2,SPY.US,sell,2026-10-08 16:49:00+00:00,submitted,stop,25,0
+2,SPY.US,sell,2026-10-08 16:49:00+00:00,filled,stop,25,25

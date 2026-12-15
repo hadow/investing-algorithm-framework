@@ -1,12 +1,17 @@
 """统一价格字段并保证逐根计算的时间顺序。"""
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 
 import numpy as np
 import pandas as pd
 
 
 OHLC = ("Open", "High", "Low", "Close")
+OHLC_BOUNDS_ERROR = "Open and Close must lie within Low and High"
+
+
+class OHLCBoundsError(ValueError):
+    """The opening or closing price falls outside the candle's price range."""
 
 
 def normalize_bars(bars):
@@ -23,7 +28,7 @@ def normalize_bars(bars):
         raise ValueError("OHLC prices must be finite and positive")
     if ((frame.Low > frame[["Open", "Close"]].min(axis=1))
             | (frame.High < frame[["Open", "Close"]].max(axis=1))).any():
-        raise ValueError("Open and Close must lie within Low and High")
+        raise OHLCBoundsError(OHLC_BOUNDS_ERROR)
     return frame.tz_convert("UTC")
 
 
@@ -39,3 +44,10 @@ def price_source(frame, name):
 
 def offset_ticks(price, tick_size, ticks):
     return float(Decimal(str(price)) + Decimal(str(tick_size)) * ticks)
+
+
+def round_trigger(price, tick_size, *, buy):
+    """买入触发价向上、卖出触发价向下取整到最小报价单位。"""
+    tick = Decimal(str(tick_size))
+    rounding = ROUND_CEILING if buy else ROUND_FLOOR
+    return float((Decimal(str(price)) / tick).to_integral_value(rounding=rounding) * tick)

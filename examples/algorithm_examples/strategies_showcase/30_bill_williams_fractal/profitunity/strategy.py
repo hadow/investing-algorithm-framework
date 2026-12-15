@@ -26,6 +26,8 @@ def prepare_bars(bars, cfg):
     frame["ac"] = ac = accelerator_oscillator(ao, cfg)
     high, low, close = (frame[column].to_numpy() for column in ("High", "Low", "Close"))
     frame["atr"] = wilder_atr(high, low, close, cfg.atr_len)
+    if cfg.momentum_lookback:
+        frame["price_change"] = frame.Close.diff(cfg.momentum_lookback)
     frame = frame.join(fractal_structure(frame, cfg))
     frame["fractal_bull"] = frame.break_direction > 0
     frame["balance_bull"] = frame.Close > frame.balance

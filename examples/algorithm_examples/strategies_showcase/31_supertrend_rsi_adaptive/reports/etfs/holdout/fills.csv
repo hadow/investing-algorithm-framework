@@ -1,0 +1,3 @@
+order_id,timestamp,symbol,side,shares,price,fee,reason,position_shares,protective_stop
+1,2026-11-25 15:00:00+00:00,QQQ.US,buy,32,618.36903,1.978780896,entry,32,612.5549160648857
+2,2026-11-25 15:17:00+00:00,QQQ.US,sell,32,612.2486386068533,1.9591956435419307,stop,0,

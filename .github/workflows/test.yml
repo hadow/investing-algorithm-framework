@@ -8,6 +8,7 @@ on:
       - '**'        # matches every branch
     paths:
       - 'investing_algorithm_framework/**'
+      - 'examples/algorithm_examples/strategies_showcase/28_anchored_session_vwap/**'
       - 'tests/**'
       - 'native/**'
       - '.github/workflows/native.yml'

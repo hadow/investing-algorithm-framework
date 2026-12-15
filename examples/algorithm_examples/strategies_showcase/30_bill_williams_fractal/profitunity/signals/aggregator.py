@@ -10,6 +10,9 @@ from .zone_trade import zone_trade
 def entry_signal(bar, cfg, side, position_side, units):
     if not can_enter(cfg, side, position_side, units):
         return None
+    if cfg.momentum_lookback and not (side * bar.price_change > 0):
+        # 预热未完成时差值为 NaN，两个方向均不得开仓或加仓。
+        return None
     filters = ((cfg.use_balance_filter, bar.balance_bull),
                (cfg.use_momentum_filter, bar.momentum_bull),
                (cfg.use_slope_filter, bar.slope_bull), (cfg.use_accel_filter, bar.accel_bull))

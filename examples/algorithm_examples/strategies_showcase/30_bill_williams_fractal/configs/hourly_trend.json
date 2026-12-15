@@ -1,0 +1,8 @@
+{
+  "profile": "pine",
+  "allow_shorts": false,
+  "max_units": 3,
+  "use_bullet_exit": false,
+  "momentum_lookback": 70,
+  "close_trail_atr": 8.0
+}

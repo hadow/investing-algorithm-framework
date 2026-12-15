@@ -50,6 +50,7 @@ logger = logging.getLogger(__name__)
 
 # 历史 K 线接口每 30 秒最多 60 次。错开客户端补拉，并给实时确认留出传输时间。
 _CONFIRMATION_GRACE = timedelta(seconds=10)
+_MAX_DEPTH_CACHE_AGE = 30
 _BACKFILL_INTERVAL = 0.55
 _BACKFILL_COOLDOWN = 60
 
@@ -306,6 +307,7 @@ class LongbridgeClient:
         trading_enabled=False,
         quote_transport="ws",
         on_open_url=open_authorization,
+        yahoo_warmup=False,
     ):
         """注入凭据、账户环境和授权回调，初始化锁及缓存，不立即连接券商。
 
@@ -321,6 +323,8 @@ class LongbridgeClient:
         self.trading_enabled = trading_enabled
         self.quote_transport = quote_transport
         self.on_open_url = on_open_url
+        self.yahoo_warmup = yahoo_warmup
+        self._warmup_history = {}
         # 网络操作可持有订阅锁，但必须先释放回调所需的缓存锁。
         self._subscription_lock = RLock()
         self._cache_lock = RLock()
@@ -329,7 +333,7 @@ class LongbridgeClient:
         self._quote_symbols = set()
         self._quotes = {}
         self._depth_seed = {}
-        self._depth_seen = set()
+        self._depth_push_at = {}
         # K 线按 (标的, 周期) 隔离；每根保存 (SDK K线对象, 是否已确认)。
         self._candle_subscriptions = set()
         self._candles = {}
@@ -410,7 +414,7 @@ class LongbridgeClient:
         """
         with self._cache_lock:
             if symbol in self._quote_symbols:
-                self._depth_seen.add(symbol)
+                self._depth_push_at[symbol] = time.monotonic()
 
     def _on_candlestick(self, symbol, event):
         """把推送周期映射回框架周期，按 K 线起点更新对应标的的周期缓存。
@@ -462,7 +466,7 @@ class LongbridgeClient:
                     with self._cache_lock:
                         self._quote_symbols.discard(symbol)
                         self._quotes.pop(symbol, None)
-                        self._depth_seen.discard(symbol)
+                        self._depth_push_at.pop(symbol, None)
                     raise
             # 盘外可能没有首条推送，初始快照让启动读取不必等待下一笔行情。
             with self._cache_lock:
@@ -472,9 +476,12 @@ class LongbridgeClient:
                     symbol, _quote_request(self.quote.quote, [symbol])[0]
                 )
             if symbol not in self._depth_seed:
-                self._depth_seed[symbol] = _quote_request(
-                    self.quote.depth, symbol
-                )
+                self._refresh_depth_snapshot(symbol)
+
+    def _refresh_depth_snapshot(self, symbol):
+        depth = _quote_request(self.quote.depth, symbol)
+        self._depth_seed[symbol] = depth, time.monotonic()
+        return depth
 
     def get_quote(self, symbol):
         """确保订阅存在后返回最新缓存报价，重复读取不再主动轮询报价快照。
@@ -488,20 +495,31 @@ class LongbridgeClient:
                 return self._quotes[symbol]
 
     def get_depth(self, symbol):
-        """返回首次推送前的盘口快照，或 SDK 根据增量维护的最新完整盘口。
+        """读取近期推送合并的盘口，推送停滞时主动刷新快照。
 
-        收到增量后即以 realtime_depth 为准，即使其返回空盘也不退回旧快照，
-        避免已经撤销的档位重新成为可交易价格。
+        近期增量合并出的空盘保持为空。快照刷新失败时向调用方报告错误，
+        避免沿用已过期的档位下单。
         """
         symbol = us_symbol(symbol)
         with self._subscription_lock:
             self.subscribe_quotes(symbol)
+            now = time.monotonic()
             with self._cache_lock:
-                seen = symbol in self._depth_seen
+                pushed_at = self._depth_push_at.get(symbol)
             # SDK 本地存储负责合并增量档位，应用层不自行拼接盘口。
-            if seen:
+            if (
+                pushed_at is not None
+                and now - pushed_at < _MAX_DEPTH_CACHE_AGE
+            ):
                 return self.quote.realtime_depth(symbol)
-            return self._depth_seed[symbol]
+            depth, captured_at = self._depth_seed[symbol]
+            if now - captured_at >= _MAX_DEPTH_CACHE_AGE:
+                depth = self._refresh_depth_snapshot(symbol)
+                with self._cache_lock:
+                    pushed_at = self._depth_push_at.get(symbol)
+                if pushed_at is not None and pushed_at >= now:
+                    return self.quote.realtime_depth(symbol)
+            return depth
 
     def subscribe_candlesticks(self, symbol, time_frame):
         """按 (标的, 周期) 幂等订阅常规交易时段 K 线，并合并初始历史快照。
@@ -641,18 +659,58 @@ class LongbridgeClient:
             raise ImproperlyConfigured("Live candle count must be 1..999")
         symbol = us_symbol(symbol)
         name, period = timeframe_period(time_frame)
+        key = (symbol, name)
         with self._subscription_lock:
             self.subscribe_candlesticks(symbol, name)
             if name.endswith(("m", "h")):
-                self._backfill_candles((symbol, name), period)
+                self._backfill_candles(key, period)
             with self._cache_lock:
-                entries = self._candles[(symbol, name)]
+                entries = self._candles[key]
                 ordered = sorted(entries.items())
-                return [
+                candles = [
                     candle
                     for _, (candle, confirmed) in ordered
                     if include_incomplete or confirmed
                 ][-count:]
+        if self.yahoo_warmup and name.endswith(("m", "h")) and len(candles) < count:
+            now = datetime.now(timezone.utc)
+            try:
+                history = self._load_warmup_history(key, period, count, now)
+            except Exception as exc:
+                logger.warning("Longbridge warmup history unavailable for %s %s: %s", symbol, name, exc)
+                return candles
+            merged = {candle.timestamp.astimezone(timezone.utc): candle for candle in (*history, *candles)}
+            return [merged[stamp] for stamp in sorted(merged)[-count:]]
+        return candles
+
+    def _load_warmup_history(self, key, period, count, now):
+        from .history_fallback import history_quota_exhausted, yahoo_us_intraday
+
+        symbol, name = key
+        day = now.astimezone(NEW_YORK).date()
+        cached = self._warmup_history.get(key)
+        if cached is None or cached[:2] != (day, count):
+            api = sdk()
+            try:
+                raw = _quote_request(
+                    self.quote.candlesticks, symbol, period, count + 1, api.AdjustType.NoAdjust,
+                    api.TradeSessions.Intraday,
+                )
+            except Exception as exc:
+                if not history_quota_exhausted(exc):
+                    raise
+                raw = yahoo_us_intraday(self, symbol, name, now, count)
+                source = "yfinance"
+                logger.info("Longbridge history quota exhausted for %s %s; loaded Yahoo warmup", symbol, name)
+            else:
+                source = "longbridge"
+            cached = (day, count, source, [c for c in raw if candle_completed(c, name, now, client=self)])
+            self._warmup_history[key] = cached
+        _, _, source, history = cached
+        if source == "yfinance":
+            cutoff = latest_completed_us_bar(self, name, now)
+            return [c for c in history if c.timestamp < cutoff]
+        return history
 
     def retain_subscriptions(self, symbols):
         """保留指定标的，释放其余标的的报价、盘口及所有周期 K 线订阅。
@@ -674,7 +732,7 @@ class LongbridgeClient:
                     for symbol in removed:
                         self._quotes.pop(symbol, None)
                         self._depth_seed.pop(symbol, None)
-                        self._depth_seen.discard(symbol)
+                        self._depth_push_at.pop(symbol, None)
             for symbol, name in list(self._candle_subscriptions):
                 if symbol in retained:
                     continue
@@ -684,6 +742,7 @@ class LongbridgeClient:
                     timeframe_period(name)[1],
                 )
                 self._candle_subscriptions.remove((symbol, name))
+                self._warmup_history.pop((symbol, name), None)
                 self._backfill_retry_at.pop((symbol, name), None)
                 with self._cache_lock:
                     self._candles.pop((symbol, name), None)
@@ -708,7 +767,7 @@ class LongbridgeClient:
                         self._quote_symbols.remove(symbol)
                         self._quotes.pop(symbol, None)
                         self._depth_seed.pop(symbol, None)
-                        self._depth_seen.discard(symbol)
+                        self._depth_push_at.pop(symbol, None)
                 except Exception as exc:
                     errors.append(exc)
             for symbol, name in list(self._candle_subscriptions):

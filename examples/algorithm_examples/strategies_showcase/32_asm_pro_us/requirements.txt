@@ -1,0 +1,2 @@
+exchange-calendars==4.13.4
+pyarrow>=16

@@ -326,7 +326,8 @@ def runtime_report(
         issues["order_sync"] = dict(client.order_issues)
     for strategy in strategies:
         state = dict(strategy.runtime.status) if strategy.runtime else {}
-        traces = getattr(strategy, "traces", [])
+        # 自定义 run_strategy 可以不生成框架的决策追踪，初始值为 None。
+        traces = getattr(strategy, "traces", None) or []
         state["execution_events"] = [
             {"event": tag, "detail": str(payload)}
             for tag, payload in traces

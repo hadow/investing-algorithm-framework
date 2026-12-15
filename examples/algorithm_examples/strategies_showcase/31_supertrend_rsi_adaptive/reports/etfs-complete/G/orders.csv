@@ -1,0 +1,5 @@
+order_id,symbol,side,timestamp,status,reason,order_quantity,cumulative_fill
+1,QQQ.US,buy,2026-12-01 14:45:00+00:00,submitted,entry,30,0
+1,QQQ.US,buy,2026-12-01 14:45:00+00:00,filled,entry,30,30
+2,QQQ.US,sell,2026-12-01 15:16:00+00:00,submitted,stop,30,0
+2,QQQ.US,sell,2026-12-01 15:16:00+00:00,filled,stop,30,30

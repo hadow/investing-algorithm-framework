@@ -17,6 +17,47 @@ Zone 根据 AO、AC 相邻柱的变化产生颜色及连色计数。顺势同色
 
 单标的、批量回放、选股和模拟账户都支持 `--profile profitunity`，也可以在参数 JSON 中指定 `profile`。扩展模式的选股和组合账本默认使用 `resources/universe-profitunity` 与 `resources/paper/portfolio-profitunity`，按同一模式启动两端。回放的 `reason` 及 `signal_bar` 可核对 Saucer、Zone 加仓和 Zone 止损。
 
+## 美股小时趋势参数
+
+[`configs/hourly_trend.json`](./configs/hourly_trend.json) 是可选的多头配置。开仓和加仓都要求最新收盘价高于 70 根已完成 K 线前的收盘价，最多持有 3 个单位。初始止损沿用反向分形和 ATR 回退。此后的每根小时线收盘时，取原保护价与 `收盘价 − 8 × ATR(14)` 向下取整至报价单位后的较高值，下一根起生效。关闭五维反向全平，让趋势有更长的延续时间。将 `momentum_lookback` 设为 0 可关闭价格动量过滤，省略 `close_trail_atr` 可恢复分形跟踪。
+
+以下比较使用固定股票集合，每只股票独立从 10 万美元空仓开始，按窗口前收盘价确定每单位 1 万美元对应的股数。每股每边佣金 0.005 美元，滑点 1 tick。净收益按各账户初始等权计算，最大回撤用同步加总的逐小时净值计算。各窗口独立结算，期末按收盘价估值。动态选股和 4 个仓位共享资金的组合需要单独验证。
+
+| 样本和窗口 | 基线净收益 | 趋势净收益 | 基线最大回撤 | 趋势最大回撤 | 平仓次数（基线 → 趋势） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 调参 24 只，2025-02-03 至 12-05 | 1.45% | 3.15% | 1.89% | 1.94% | 668 → 229 |
+| 调参 24 只，2026-02-03 至 12-04 | -0.33% | 1.04% | 3.70% | 1.53% | 651 → 209 |
+| 另选 22 只，2025-02-03 至 07-02 | 1.45% | 0.46% | 1.81% | 1.75% | 301 → 94 |
+| 另选 22 只，2025-08-04 至 11-26 | 0.77% | 1.21% | 1.03% | 0.82% | 210 → 63 |
+| 另选 22 只，2026-03-02 至 07-09 | 1.60% | 1.00% | 0.80% | 0.88% | 253 → 71 |
+| 另选 22 只，2026-08-17 至 12-04 | -0.37% | -0.07% | 1.09% | 1.40% | 194 → 65 |
+
+原 24 只股票的两个年份都参与过选参。2026 年佣金与滑点翻倍后，基线和趋势配置分别返回 -0.44% 和 1.01%。去掉当期收益最高的 AMD 后，常规成本下两者分别为 -1.48% 和 0.13%。同期这 24 只股票全额买入持有的平均涨幅为 10.10%，资金占用与分批入场策略不同。
+
+另选组使用 yfinance 小时线，固定参数后按标的检验。剔除 2026-06-09 缺少小时线的 CSCO、CRM，保留 AMGN、AXP、BA、DIS、GE、HON、IBM、INTC、JNJ、KO、MCD、MMM、MRK、NKE、PEP、PG、RTX、TMO、TRV、TXN、VZ 和 WFC。为避开行情缺档和半日市缺失尾根，分段预热至少 100 根后独立回放。四段中两段提高净收益，跨股票的收益优势尚不稳定。
+
+使用本地研究行情复现 2026 年调参组。基线运行时去掉 `--settings` 并指定另一个输出目录。
+
+```powershell
+$example = 'examples/algorithm_examples/strategies_showcase/30_bill_williams_fractal'
+$data = 'examples/algorithm_examples/strategies_showcase/29_apex_signal_matrix_pro/resources'
+python "$example/universe_backtest.py" --side long --settings "$example/configs/hourly_trend.json" `
+  --bars "$data/backtest-2026/input/hourly.parquet" "$data/frequency-round2/holdout-input/hourly.parquet" `
+  --start 2026-02-03T14:30:00Z --end 2026-12-04T20:30:00Z --warmup-bars 100 `
+  --capital 100000 --unit-notional 10000 --commission 0.005 --slip-ticks 1 `
+  --output "$example/resources/hourly-trend-review/2026-trend"
+```
+
+选股和模拟组合预检使用同一配置，并为新参数指定独立目录。
+
+```powershell
+$trend = "$example/configs/hourly_trend.json"
+$pool = "$example/resources/universe-hourly-trend"
+python "$example/screener.py" --settings $trend --directory $pool
+python "$example/portfolio_app.py" --mode check --settings $trend --pool-directory $pool `
+  --directory "$example/resources/paper/portfolio-hourly-trend"
+```
+
 ## 本地回放
 
 从仓库根目录运行。输入为单标的 CSV 或 Parquet，包含 `Datetime,Open,High,Low,Close`，时间对应 K 线开盘。未标注时区的数据需要明确传入 `--input-timezone`。`--tick-size` 使用交易标的的最小报价单位。以下命令使用仓库自带的离线测试行情。
@@ -48,7 +89,11 @@ python "$example/universe_backtest.py" --bars path/to/hourly.parquet `
 
 ## 长桥模拟账户
 
-安装工程的 `longbridge` 可选依赖后，配置环境变量 `LONGBRIDGE_OAUTH_CLIENT_ID`，或放在本目录未纳入版本控制的 `.env` 中。首次运行时按 SDK 提示在浏览器授权**模拟账户**。模拟模式由 SDK 显式启用。 [长桥 Python SDK 模拟账户说明](https://github.com/longbridge/openapi/blob/main/python/README.md#paper-trading)
+安装工程的 `longbridge` 和 `yahoo` 可选依赖后，配置环境变量 `LONGBRIDGE_OAUTH_CLIENT_ID`，或放在本目录未纳入版本控制的 `.env` 中。首次运行时按 SDK 提示在浏览器授权**模拟账户**。模拟模式由 SDK 显式启用。 [长桥 Python SDK 模拟账户说明](https://github.com/longbridge/openapi/blob/main/python/README.md#paper-trading)
+
+长桥历史 K 线返回配额错误 `301607` 时，选股和模拟运行共用 yfinance 历史备源。选股日志记录 `yfinance_history`，日线成交额以收盘价乘成交量估算，并在通过名单中标记 `turnover_source`。模拟交易使用 yfinance 补指标预热，最新信号 K 线和交易行情由长桥提供。[长桥历史 K 线配额](https://open.longbridge.com/zh-CN/docs/quote/pull/history-candlestick)
+
+构建分形突破候选池时，如果长桥小时 K 线的开盘价或收盘价超出该根 K 线的高低价范围，选股会通过 yfinance 重取该标的的完整小时窗口，再按相同的交易日历、收盘截止时间和分形条件重新评估。若 Yahoo 小时线缺少半日市最后半小时，两根 15 分钟 K 线齐全时会合成尾根。成功读取的备源窗口会记入 `yfinance_history`。备源请求或行情校验失败时，`data_errors` 会保留长桥校验错误和 yfinance 失败原因。包含原始 OHLC 错误的当日旧快照会在下次选股时触发重建。
 
 ```powershell
 python "$example/paper_app.py" --mode check --symbol SPY.US --time-frame 1h --tick-size 0.01

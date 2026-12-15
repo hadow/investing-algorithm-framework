@@ -1,0 +1,39 @@
+{
+  "files": [
+    {
+      "path": "examples\\algorithm_examples\\strategies_showcase\\29_apex_signal_matrix_pro\\resources\\pullback-round3\\input-2025\\hourly.parquet",
+      "sha256": "402bc691434bba939998d4b830f3e2b1b807efa28a306efbced45862d161b3ee"
+    },
+    {
+      "path": "examples\\algorithm_examples\\strategies_showcase\\29_apex_signal_matrix_pro\\resources\\backtest-2026\\input\\hourly.parquet",
+      "sha256": "290418ce97ee4dd7fafd1a1113dd2d1631e0089579f6de867ba96bdaebc8ff9c"
+    },
+    {
+      "path": "examples\\algorithm_examples\\strategies_showcase\\31_supertrend_rsi_adaptive\\configs\\research_hourly.yaml",
+      "sha256": "d01317f26497db8d62e4ee5504b66bcc08aee75c02187f363d1e2edadc111593"
+    }
+  ],
+  "requested_symbols": [
+    "SPY.US",
+    "QQQ.US",
+    "IWM.US",
+    "AAPL.US",
+    "MSFT.US",
+    "GOOGL.US",
+    "AMZN.US",
+    "META.US",
+    "NVDA.US",
+    "AMD.US",
+    "TSLA.US",
+    "PLTR.US",
+    "XLK.US",
+    "SMH.US",
+    "XLF.US",
+    "XLE.US"
+  ],
+  "execution_mode": "backtest",
+  "start": null,
+  "end": null,
+  "source_minutes": 60,
+  "membership": "fixed_candidates"
+}

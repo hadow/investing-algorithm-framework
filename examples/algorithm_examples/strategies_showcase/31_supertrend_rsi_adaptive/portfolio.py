@@ -72,9 +72,10 @@ class Position:
 
 
 class Portfolio:
-    def __init__(self, config, sectors):
+    def __init__(self, config, sectors, lots=None):
         self.config = config
         self.sectors = sectors
+        self.lots = lots or {}
         self.cash = self.day_equity = config.risk.capital
         self.positions = {}
         self.orders = {}
@@ -178,7 +179,11 @@ class Portfolio:
             (equity * risk.max_position_weight - position_value) / entry_cost,
             (equity * risk.max_sector_weight - sector_value) / entry_cost,
         )
-        return max(0, floor(available / risk.lot_size) * risk.lot_size)
+        lot = self.lot_size(signal.symbol)
+        return max(0, floor(available / lot) * lot)
+
+    def lot_size(self, symbol):
+        return self.lots.get(symbol, self.config.risk.lot_size)
 
     def submit(self, symbol, side, quantity, stamp, reason, signal=None, price=0):
         if quantity <= 0 or symbol in self.working:

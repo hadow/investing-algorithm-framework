@@ -57,7 +57,7 @@ class LongbridgeLimitExecutor(LimitOrderExecutor):
             )
         symbol = us_symbol(intent.full_symbol)
         quote = self.client.get_quote(symbol)
-        if not is_tradable_quote(quote, now):
+        if not is_tradable_quote(quote, datetime.now(timezone.utc)):
             return self.decline(intent, "quote_stale_or_suspended")
         depth = self.client.get_depth(symbol)
         book = depth.asks if buying else depth.bids

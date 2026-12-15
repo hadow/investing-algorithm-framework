@@ -2,14 +2,22 @@
 
 import math
 
-from ..indicators.ohlc import offset_ticks
+from ..indicators.ohlc import offset_ticks, round_trigger
 from ..state import Protection
 
 
 def protection_for(bar, cfg, side, previous=None):
-    price = bar.raw_long_stop if side == 1 else bar.raw_short_stop
-    if not math.isfinite(price):
-        price = bar.Close - side * cfg.atr_multiple * bar.atr
+    # 初始保护仍用反向分形。已有保护价时才允许用收盘价和 ATR 跟踪趋势。
+    if previous is not None and cfg.close_trail_atr is not None:
+        price = bar.Close - side * cfg.close_trail_atr * bar.atr
+        if math.isfinite(price) and bar.atr > 0:
+            price = round_trigger(price, cfg.tick_size, buy=side == -1)
+        else:
+            price = math.nan
+    else:
+        price = bar.raw_long_stop if side == 1 else bar.raw_short_stop
+        if not math.isfinite(price):
+            price = bar.Close - side * cfg.atr_multiple * bar.atr
     candidate = Protection(price) if math.isfinite(price) and price > 0 else None
 
     if cfg.profile == "profitunity" and bar.zone == side and bar.zone_count >= 5:

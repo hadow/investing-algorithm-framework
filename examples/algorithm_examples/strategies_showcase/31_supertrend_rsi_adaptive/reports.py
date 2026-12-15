@@ -118,11 +118,12 @@ def export(directory, engine):
             periods.append({"period": period, "return": closing / prior - 1})
             prior = closing
         write_csv(directory, name, periods)
-    _charts(directory, equity, drawdown, book.trades)
+    currency = "HKD" if engine.config.session.timezone == "Asia/Hong_Kong" else "USD"
+    _charts(directory, equity, drawdown, book.trades, currency)
     return summary
 
 
-def _charts(directory, equity, drawdown, trades):
+def _charts(directory, equity, drawdown, trades, currency):
     import matplotlib
 
     matplotlib.use("Agg")
@@ -132,7 +133,7 @@ def _charts(directory, equity, drawdown, trades):
     fig, (upper, lower) = plt.subplots(2, 1, sharex=True, figsize=(9, 5), layout="constrained")
     dates = [r["date"] for r in equity]
     upper.plot(dates, [r["equity"] for r in equity], color="#123f6d")
-    upper.set_ylabel("Equity (USD)")
+    upper.set_ylabel(f"Equity ({currency})")
     lower.fill_between(dates, [r["drawdown"] for r in drawdown], color="#a63a4e", alpha=0.65)
     lower.set_ylabel("Drawdown")
     lower.yaxis.set_major_formatter(PercentFormatter(1))
@@ -143,6 +144,6 @@ def _charts(directory, equity, drawdown, trades):
         fig, axis = plt.subplots(figsize=(8, 4), layout="constrained")
         axis.hist([r["net_pnl"] for r in trades], bins="auto", color="#123f6d")
         axis.axvline(0, color="#a63a4e", linewidth=1)
-        axis.set(xlabel="Closed trade net P&L (USD)", ylabel="Trades")
+        axis.set(xlabel=f"Closed trade net P&L ({currency})", ylabel="Trades")
         fig.savefig(directory / "trade_distribution.png", dpi=150)
         plt.close(fig)

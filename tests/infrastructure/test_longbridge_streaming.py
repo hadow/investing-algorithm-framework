@@ -303,6 +303,25 @@ def test_depth_uses_sdk_merged_book_after_incremental_push(client):
     client.quote.realtime_depth.assert_called_once_with("SPY.US")
 
 
+def test_stalled_depth_refreshes_and_never_resurrects_stale_book(client, clock):
+    assert client.get_depth("SPY.US").bids[0].price == 99
+    callback(client, "depth")("SPY.US", NS())
+    client.quote.realtime_depth.return_value = NS(bids=[NS(price=100)], asks=[])
+    assert client.get_depth("SPY.US").bids[0].price == 100
+
+    clock.advance(31)
+    client.quote.depth.return_value = NS(bids=[NS(price=97)], asks=[])
+    assert client.get_depth("SPY.US").bids[0].price == 97
+    assert client.get_depth("SPY.US").bids[0].price == 97
+    assert client.quote.depth.call_count == 2
+
+    clock.advance(31)
+    client.quote.depth.side_effect = RuntimeError("depth unavailable")
+    with pytest.raises(RuntimeError, match="depth unavailable"):
+        client.get_depth("SPY.US")
+    assert client.quote.realtime_depth.call_count == 1
+
+
 def test_ticker_reads_latest_pushed_quote_and_book(client):
     provider = LongbridgeTickerDataProvider(
         client, symbol="SPY.US/USD", market="LONGBRIDGE",

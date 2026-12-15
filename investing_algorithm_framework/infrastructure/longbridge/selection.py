@@ -23,6 +23,7 @@ from . import (
     us_trading_dates,
 )
 from .runtime import atomic_json
+from .history_fallback import history_quota_exhausted, yahoo_candles, yahoo_us_intraday
 
 
 def cli_json(arguments):
@@ -282,7 +283,7 @@ class SelectionSource:
     """封装选股所需的 CLI、SDK 和按日缓存，使筛选计算与外部数据获取分开。"""
 
     def __init__(
-        self, client, directory, run_cli=cli_json, *, base_directory=None
+        self, client, directory, run_cli=cli_json, *, base_directory=None, yahoo_on_quota=False
     ):
         """注入共享只读行情客户端、缓存根目录和可替换的 CLI 请求函数。
 
@@ -297,6 +298,8 @@ class SelectionSource:
         )
         self.base_directory = Path(base_directory or directory)
         self._last_history_request = -math.inf
+        self.yahoo_on_quota = yahoo_on_quota
+        self.yahoo_sources = set()
 
     def history(self, *arguments):
         """对幂等历史行情请求限速，并仅对明确的请求限流做有界重试。
@@ -365,15 +368,16 @@ class SelectionSource:
         """
         name, period = timeframe_period(time_frame)
         api = sdk()
-        candles = self.history(
-            us_symbol(symbol),
-            period,
-            api.AdjustType.NoAdjust,
-            False,
-            count + 1,
-            now.astimezone(NEW_YORK),
-            api.TradeSessions.Intraday,
-        )
+        try:
+            candles = self.history(
+                us_symbol(symbol), period, api.AdjustType.NoAdjust, False, count + 1,
+                now.astimezone(NEW_YORK), api.TradeSessions.Intraday,
+            )
+        except Exception as exc:
+            if not self.yahoo_on_quota or not history_quota_exhausted(exc):
+                raise
+            candles = yahoo_us_intraday(self.client, symbol, name, now, count)
+            self.yahoo_sources.add((symbol, name))
         return [
             c for c in candles
             if candle_completed(c, name, now, client=self.client)
@@ -390,29 +394,32 @@ class SelectionSource:
         """
         path = self.directory / f"daily/{as_of}/{symbol}.csv"
         if path.exists():
-            return pd.read_csv(path, parse_dates=["Datetime"]).set_index(
+            cached = pd.read_csv(path, parse_dates=["Datetime"]).set_index(
                 "Datetime"
             )
+            if "TurnoverSource" not in cached or self.yahoo_on_quota:
+                if "TurnoverSource" in cached:
+                    self.yahoo_sources.add((symbol, "1d"))
+                return cached
         api = sdk()
         cutoff = datetime.combine(as_of, datetime.max.time(), NEW_YORK)
-        adjusted = self.history(
-            symbol,
-            api.Period.Day,
-            api.AdjustType.ForwardAdjust,
-            False,
-            count,
-            cutoff,
-            api.TradeSessions.Intraday,
-        )
-        raw = self.history(
-            symbol,
-            api.Period.Day,
-            api.AdjustType.NoAdjust,
-            False,
-            count,
-            cutoff,
-            api.TradeSessions.Intraday,
-        )
+        yahoo = False
+        try:
+            adjusted = self.history(
+                symbol, api.Period.Day, api.AdjustType.ForwardAdjust, False, count,
+                cutoff, api.TradeSessions.Intraday,
+            )
+            raw = self.history(
+                symbol, api.Period.Day, api.AdjustType.NoAdjust, False, count,
+                cutoff, api.TradeSessions.Intraday,
+            )
+        except Exception as exc:
+            if not self.yahoo_on_quota or not history_quota_exhausted(exc):
+                raise
+            begin = as_of - timedelta(days=count * 2 + 14)
+            adjusted = raw = yahoo_candles(symbol, begin, as_of, "1d", adjusted=True)[-count:]
+            self.yahoo_sources.add((symbol, "1d"))
+            yahoo = True
         frame = candle_frame(adjusted).to_pandas().set_index("Datetime")
         turnover = (
             pd.Series(
@@ -426,6 +433,8 @@ class SelectionSource:
             .last()
         )
         frame["DollarVolume"] = turnover.reindex(frame.index)
+        if yahoo:
+            frame["TurnoverSource"] = "yfinance_close_volume"
         frame = normalize_daily(frame, as_of)
         path.parent.mkdir(parents=True, exist_ok=True)
         frame.to_csv(path, index_label="Datetime")

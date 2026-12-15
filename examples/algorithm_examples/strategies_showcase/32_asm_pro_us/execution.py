@@ -1,0 +1,211 @@
+"""仅本地撮合。开盘输入只有报价，分钟终值只交给之后的闭合事件。"""
+
+from math import floor
+
+from .ledger import Report
+from .market import MINUTE
+from .space import net_space
+
+
+class Execution:
+    def __init__(self, ledger, *, delay_minutes=0, slippage_bps=0, participation=None,
+                 timeout_minutes=None, split_targets=True):
+        if delay_minutes not in (0, 1) or not 0 <= slippage_bps < 10000:
+            raise ValueError("成交延迟或滑点无效")
+        if participation is not None and not 0 < participation <= 1:
+            raise ValueError("成交量参与率必须在 (0, 1] 内")
+        if timeout_minutes is not None and (type(timeout_minutes) is not int or timeout_minutes < 1):
+            raise ValueError("超时分钟数必须为正整数")
+        self.book = ledger
+        self.split_targets = split_targets
+        self.delay = delay_minutes * MINUTE
+        self.slip = slippage_bps / 10000
+        self.participation = participation
+        self.timeout = timeout_minutes * MINUTE if timeout_minutes else None
+        self.used = {}
+        self.volume = {}
+        self.sold = set()
+
+    def _capacity(self, symbol, wanted):
+        if self.participation is None:
+            return wanted
+        cap = floor(self.volume.get(symbol, 0) * self.participation)
+        return min(wanted, max(0, cap - self.used.get(symbol, 0)))
+
+    def _fill(self, order, at, count, price):
+        key = f"{order.id}/fill/{order.filled + count}"
+        self.book.update(Report(key, order.id, at, "fill", count, price))
+        symbol = order.symbol
+        self.used[symbol] = self.used.get(symbol, 0) + count
+        if order.side == "sell":
+            self.sold.add(symbol)
+
+    def _sell(self, order, at, reference):
+        count = self._capacity(order.symbol, order.remaining)
+        if count < order.remaining:
+            count -= count % self.book.lot
+        if count:
+            self._fill(order, at, count, reference * (1 - self.slip))
+
+    def _review(self, order, at, quote):
+        book = self.book
+        # 部分成交只复核同一笔订单余量，不得以更好价格重新放大总量。
+        price = max(quote, order.value / order.filled) if order.filled else quote
+        review = order.levels.review(
+            book.config, order.equity, book.available + order.cash + order.value + order.fees,
+            quote=price, lot=book.lot, order_fee=book.order_fee, cap=order.quantity,
+        )
+        book.record(at, "quote", order, quote=quote, rr=review.space.rr,
+                    cap=review.shares, rejection=review.reason)
+        if review.shares <= order.filled:
+            book.cancel(order, at, review.reason or "quantity_cap")
+            return False
+        order.quantity = review.shares
+        order.cash = max(0, review.space.entry_cost - order.value - order.fees)
+        order.risk = review.space.order_risk * order.remaining / order.quantity
+        return True
+
+    def _buy(self, order, at, quote):
+        book = self.book
+        if not self._review(order, at, quote):
+            return
+        if order.first_quote is None:
+            order.first_quote = at
+        if at < order.first_quote + self.delay:
+            return
+        price = quote * (1 + self.slip)
+        count = self._capacity(order.symbol, order.remaining)
+        count -= count % book.lot
+        # 任何情况下都不能挪用其他标的的冻结现金。
+        while count and (count * price + book.fee_increment(order, count, price)
+                         > book.available + order.cash + 1e-8):
+            count -= book.lot
+        if count == 0:
+            if self._capacity(order.symbol, order.remaining) >= book.lot:
+                book.cancel(order, at, "insufficient_cash")
+            return
+        self._fill(order, at, count, price)
+        p = book.positions[order.symbol]
+        p.mark = quote
+        book.guard(at)
+        if self.slip:
+            # 不能用事后成交价撤销已发生的成交。只按实际超出的风险和市值减量。
+            keep = self._size_after_fill(order, p)
+            excess = order.filled - keep
+            if excess > 0:
+                book.record(at, "over_budget", order, excess=excess, average=p.average)
+                book.exit(order.symbol, at, "slippage_trim", excess)
+
+    def _size_after_fill(self, order, p):
+        book = self.book
+        limits = book.config.risk
+        cap = min(order.filled, floor(order.equity * limits.max_position_weight / p.average))
+        cap -= cap % book.lot
+        while cap > 0:
+            risk = net_space(p.average, p.stop, p.target, book.config.fee_bps,
+                             quantity=cap, order_fee=book.order_fee).order_risk
+            if risk <= order.equity * limits.risk_per_trade:
+                break
+            cap -= book.lot
+        return cap
+
+    def expire_entries(self, at):
+        """入场超时跟随交易时钟推进，断线时也要释放本地冻结。"""
+        if self.timeout:
+            for order in list(self.book.working.values()):
+                if order.side == "buy" and at - order.created >= self.timeout:
+                    self.book.cancel(order, at, "entry_timeout", "timeout")
+
+    def open_minute(self, at, quotes):
+        """当前时刻先处理旧退出和跳空，买入仅能看到本次报价及此前闭合的量。"""
+        book = self.book
+        self.used = {}
+        book.mark(at, quotes)
+        for symbol, p in list(book.positions.items()):
+            if p.first_at is not None:
+                p.stop = max(p.stop, p.average)
+            if symbol not in quotes:
+                continue
+            quote = quotes[symbol]
+            order = book.working.get(symbol)
+            if quote <= p.stop:
+                order = book.exit(symbol, at, "stop")
+            if order and order.side == "sell":
+                self._sell(order, at, quote)
+            elif quote >= p.first:
+                self._targets(symbol, p, at, quote)
+        self.expire_entries(at)
+        for symbol, order in list(book.working.items()):
+            if order.side != "buy" or book.working.get(symbol) is not order:
+                continue
+            if symbol in quotes:
+                self._buy(order, at, quotes[symbol])
+
+    def _targets(self, symbol, p, at, high):
+        if not self.split_targets:
+            return
+        # 部分买入有保护。首次触及退出时撤销余下买单，锁定实际累计成交量。
+        lot = self.book.lot
+        tranche = p.original // (3 * lot) * lot
+        for reason, trigger, sold in (("tp1", p.first, p.tp1_sold),
+                                      ("tp2", p.target, p.tp2_sold)):
+            wanted = min(tranche - sold, p.shares)
+            if high < trigger:
+                break
+            if wanted <= 0:
+                continue
+            order = self.book.exit(symbol, at, reason, wanted)
+            self._sell(order, at, trigger)
+            if order.remaining:
+                # 限价止盈未成交部分必须再次触价，不能转为任意价格卖出。
+                self.book.cancel(order, at, "target_unfilled")
+                break
+
+    def close_minute(self, at, bars):
+        """区间内只检查已生效的保护。价位冲突时不推断高低点先后。"""
+        book = self.book
+        self.volume = {s: bar.volume or 0 for s, bar in bars.items()}
+        for symbol, p in list(book.positions.items()):
+            bar = bars.get(symbol)
+            if bar is None or bar.start < p.opened:
+                continue
+            order = book.working.get(symbol)
+            if bar.low <= p.stop:
+                # 突破止损时若已在开盘跳空，禁止按更好的保护价成交。
+                order = book.exit(symbol, at, "stop")
+                self._sell(order, at, min(bar.open, p.stop))
+            elif not order or order.side != "sell":
+                self._targets(symbol, p, at, bar.high)
+        book.mark(at, {s: bar.close for s, bar in bars.items()})
+
+    def signal_close(self, at, rows, session):
+        """保护价的变更在已完成的分钟撮合之后生效，不能回溯该根高低点。"""
+        book = self.book
+        cutoff = not book.config.allow_overnight and at >= session.close - 15 * MINUTE
+        if cutoff or at == session.close:
+            book.cancel_entries(at, "session_cutoff", "expired")
+        for symbol, order in list(book.working.items()):
+            row = rows.get(symbol)
+            if (order.side == "buy" and symbol not in book.positions and row
+                    and (row["score_long"] <= 48 or row["score_short"] - row["score_long"] > 4)):
+                book.exit(symbol, at, "signal_exit")
+        for symbol, p in book.positions.items():
+            row = rows.get(symbol)
+            reason = "session_exit" if cutoff else ""
+            if row:
+                if p.first_at is not None:
+                    previous = p.stop
+                    p.stop = max(p.stop, p.average, row["trail_long"])
+                    if p.stop != previous:
+                        book.record(at, "trail", symbol=symbol, stop=p.stop, entry_id=p.entry_id)
+                if not reason:
+                    if row["score_long"] <= 48:
+                        reason = "score"
+                    elif row["score_short"] - row["score_long"] > 4:
+                        reason = "opposing_score"
+                    elif row["close"] <= p.stop:
+                        reason = "trail_exit"
+            if reason:
+                existing = book.working.get(symbol)
+                if not existing or existing.side != "sell" or existing.remaining < p.shares:
+                    book.exit(symbol, at, reason)

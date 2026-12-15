@@ -1,0 +1,28 @@
+strategy:
+  name: ST_RSI_Adaptive_Pullback_HK
+  variant: multi_timeframe
+timeframes:
+  trend: 30m
+  signal: 5m
+  execution: 1m
+  accept_shortened: false
+universe:
+  benchmark: 2800.HK
+risk:
+  capital: 100000
+  risk_per_trade: 0.015
+  max_position_weight: 0.25
+  max_open_positions: 4
+  max_portfolio_heat: 0.005
+  max_daily_loss: 0.06
+  allow_leverage: false
+execution:
+  mode: paper
+  fee_bps: 18
+  slippage_bps: 5
+session:
+  timezone: Asia/Hong_Kong
+  entry_delay_minutes: 15
+  stop_entry_before_close_minutes: 30
+  force_exit_before_close_minutes: 15
+  allow_overnight: false

@@ -1,128 +1,37 @@
 """US 正盘数据、K 线闭合事件和输入质量审计。"""
 
 from collections import defaultdict
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import timedelta
 from itertools import chain
 from math import isfinite
 from pathlib import Path
-from zoneinfo import ZoneInfo
+
+# 保留已有导入入口，供本目录的美股和港股脚本共同使用。
+from ..market_data import (
+    BAR_COLUMNS, DAY, HK, NY, Bar, CorporateAction, Session, buckets, exchange_sessions,
+    read_actions, read_bar_frame, xnys_sessions,
+)
 
 
-NY = ZoneInfo("America/New_York")
-DAY = 1440
-
-
-@dataclass(frozen=True)
-class Session:
-    date: date
-    open: datetime
-    close: datetime
-
-
-@dataclass(frozen=True)
-class Bar:
-    symbol: str
-    start: datetime
-    end: datetime
-    open: float
-    high: float
-    low: float
-    close: float
-    volume: float
-    shortened: bool = False
-
-
-@dataclass(frozen=True)
-class CorporateAction:
-    symbol: str
-    day: date
-    split_ratio: float = 1.0
-    cash_dividend: float = 0.0
-    cash_in_lieu_price: float | None = None
-    pay_date: date | None = None
-
-
-def read_actions(path):
-    import csv
-
-    actions = defaultdict(dict)
-    with Path(path).open(encoding="utf-8-sig", newline="") as stream:
-        for row in csv.DictReader(stream):
-            action = CorporateAction(
-                row["symbol"].upper(), date.fromisoformat(row["ex_date"]),
-                float(row.get("split_ratio") or 1), float(row.get("cash_dividend") or 0),
-                float(row["cash_in_lieu_price"]) if row.get("cash_in_lieu_price") else None,
-                date.fromisoformat(row["pay_date"]) if row.get("pay_date") else None,
-            )
-            if not (isfinite(action.split_ratio) and action.split_ratio > 0
-                    and isfinite(action.cash_dividend) and action.cash_dividend >= 0):
-                raise ValueError(f"Invalid corporate action for {action.symbol} on {action.day}")
-            if action.cash_in_lieu_price is not None and (
-                not isfinite(action.cash_in_lieu_price) or action.cash_in_lieu_price <= 0
-            ):
-                raise ValueError("Cash-in-lieu price must be positive")
-            if action.pay_date is not None and action.pay_date < action.day:
-                raise ValueError("Dividend pay date predates the ex-date")
-            if action.symbol in actions[action.day]:
-                raise ValueError(f"Repeated corporate action for {action.symbol} on {action.day}")
-            actions[action.day][action.symbol] = action
-    return dict(actions)
-
-
-def xnys_sessions(start, end):
-    import exchange_calendars as calendars
-
-    calendar = calendars.get_calendar(
-        "XNYS", start=start - timedelta(days=7), end=end + timedelta(days=7),
-    )
-    return {
-        stamp.date(): Session(
-            stamp.date(), calendar.session_open(stamp).to_pydatetime(),
-            calendar.session_close(stamp).to_pydatetime(),
-        )
-        for stamp in calendar.sessions_in_range(start, end)
-    }
-
-
-def buckets(session, span):
-    if span == DAY:
-        yield session.open, session.close, False
-        return
-    step = timedelta(minutes=span)
-    start = session.open
-    while start < session.close:
-        end = min(start + step, session.close)
-        yield start, end, end - start < step
-        start = end
-
-
-def read_history(paths, symbols, execution_minutes, start=None, end=None, sessions=None):
+def read_history(paths, symbols, execution_minutes, start=None, end=None, sessions=None, *, zone=NY):
     import pandas as pd
 
     frames = []
     for path in map(Path, paths):
-        frame = pd.read_parquet(path) if path.suffix == ".parquet" else pd.read_csv(path)
-        if any(name is not None and name.lower() in {"datetime", "symbol"}
-               for name in frame.index.names):
-            frame = frame.reset_index()
-        frame.columns = frame.columns.str.lower()
-        required = {"symbol", "datetime", "open", "high", "low", "close", "volume"}
-        if required - set(frame):
-            raise ValueError(f"{path} missing columns {sorted(required - set(frame))}")
-        frames.append(frame[list(sorted(required))])
+        frame = read_bar_frame(path)
+        frames.append(frame[list(BAR_COLUMNS)])
     raw = pd.concat(frames, ignore_index=True)
     raw["symbol"] = raw.symbol.str.upper()
     raw["datetime"] = pd.to_datetime(raw.datetime, utc=True, errors="raise")
     chosen = sorted(set(symbols) if symbols else set(raw.symbol))
     raw = raw[raw.symbol.isin(chosen)]
-    local_dates = raw.datetime.dt.tz_convert(NY).dt.date
+    local_dates = raw.datetime.dt.tz_convert(zone).dt.date
     start = pd.Timestamp(start).date() if start else local_dates.min()
     end = pd.Timestamp(end).date() if end else local_dates.max()
     if pd.isna(start) or pd.isna(end) or start > end:
         raise ValueError("No history in requested selection")
     raw = raw.loc[(local_dates >= start) & (local_dates <= end)]
-    sessions = xnys_sessions(start, end) if sessions is None else sessions
+    sessions = exchange_sessions(start, end, zone) if sessions is None else sessions
     expected = {stamp: (finish, short) for day, s in sessions.items() if start <= day <= end
                 for stamp, finish, short in buckets(s, execution_minutes)}
     parsed = {}
@@ -169,12 +78,15 @@ def read_history(paths, symbols, execution_minutes, start=None, end=None, sessio
 
 def aggregate(bars, session, span, source_minutes, accept_shortened=False):
     by_start = {b.start: b for b in bars}
-    step = timedelta(minutes=source_minutes)
     for start, end, short in buckets(session, span):
         if short and not accept_shortened:
             continue
-        count = (end - start + step - timedelta(microseconds=1)) // step
-        source = [by_start.get(start + i * step) for i in range(count)]
+        if span == DAY:
+            source = [by_start.get(a) for a, _, _ in buckets(session, source_minutes)]
+        else:
+            step = timedelta(minutes=source_minutes)
+            count = (end - start + step - timedelta(microseconds=1)) // step
+            source = [by_start.get(start + i * step) for i in range(count)]
         # 缺 K 线的周期不能在重放期间被推断为完整周期。
         if not all(source) or source[-1].end != end:
             continue
@@ -182,7 +94,7 @@ def aggregate(bars, session, span, source_minutes, accept_shortened=False):
                   min(b.low for b in source), source[-1].close, sum(b.volume for b in source), short)
 
 
-def aggregation_quality(bars, sessions, source_minutes, spans, accept_shortened):
+def aggregation_quality(bars, sessions, source_minutes, spans, accept_shortened, *, zone=NY):
     totals = {}
     for span in spans:
         expected = short = 0
@@ -194,7 +106,7 @@ def aggregation_quality(bars, sessions, source_minutes, spans, accept_shortened)
     for symbol, rows in sorted(bars.items()):
         by_day = defaultdict(list)
         for bar in rows:
-            by_day[bar.start.astimezone(NY).date()].append(bar)
+            by_day[bar.start.astimezone(zone).date()].append(bar)
         for span, (expected, short) in totals.items():
             actual = sum(1 for day, day_bars in by_day.items() for _ in aggregate(
                 day_bars, sessions[day], span, source_minutes, accept_shortened,
@@ -205,12 +117,12 @@ def aggregation_quality(bars, sessions, source_minutes, spans, accept_shortened)
                    "data_coverage": actual / expected if expected else 0}
 
 
-def feed(bars_by_symbol, sessions, source_minutes, spans, accept_shortened):
+def feed(bars_by_symbol, sessions, source_minutes, spans, accept_shortened, *, zone=NY):
     opens, closes, completed = defaultdict(list), defaultdict(list), defaultdict(list)
     for symbol in sorted(bars_by_symbol):
         by_day = defaultdict(list)
         for bar in bars_by_symbol[symbol]:
-            by_day[bar.start.astimezone(NY).date()].append(bar)
+            by_day[bar.start.astimezone(zone).date()].append(bar)
             opens[bar.start].append(bar)
             closes[bar.end].append(bar)
         for day, rows in by_day.items():

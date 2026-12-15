@@ -225,8 +225,10 @@ class Config:
         }:
             raise ValueError("Deep pullback requires a multi-timeframe variant")
         ZoneInfo(self.session.timezone)
-        if self.session.timezone != "America/New_York":
-            raise ValueError("US regular-hours sessions use America/New_York")
+        if self.session.timezone not in {"America/New_York", "Asia/Hong_Kong"}:
+            raise ValueError("Use America/New_York or Asia/Hong_Kong for regular-hours sessions")
+        if self.session.timezone == "Asia/Hong_Kong" and not self.universe.benchmark.endswith(".HK"):
+            raise ValueError("Hong Kong sessions require a .HK universe benchmark")
         for settings in (self.rsi, self.regime, self.exit, self.risk, self.universe,
                          self.execution, self.session, self.pullback, *(
                              getattr(self.supertrend, k) for k in ("htf", "ltf", "slow", "fast")

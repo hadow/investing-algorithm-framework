@@ -2,22 +2,25 @@
 
 from collections import Counter
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 from .config import ExitMode, minutes
-from .market import DAY, NY, buckets, feed
+from .market import DAY, buckets, feed
 from .portfolio import OrderEvent, Portfolio
 from .signals import MULTI, SignalMachine
 from .universe import Universe
 
 
 class Engine:
-    def __init__(self, config, symbols, sectors=None, entry_symbols=None, membership=None, actions=None):
+    def __init__(self, config, symbols, sectors=None, entry_symbols=None, membership=None, actions=None,
+                 lots=None):
         self.config = config.validate()
         self.execution = minutes(config.timeframes.execution)
         self.signal = minutes(config.timeframes.signal)
         self.trend = minutes(config.timeframes.trend)
         self.multi = config.strategy.variant in MULTI
-        self.portfolio = Portfolio(config, sectors or {})
+        self.zone = ZoneInfo(config.session.timezone)
+        self.portfolio = Portfolio(config, sectors or {}, lots)
         self.universe = Universe(config, symbols, entry_symbols, membership)
         self.machines = {symbol: SignalMachine(config) for symbol in sorted(symbols)}
         self.actions = actions or {}
@@ -29,7 +32,8 @@ class Engine:
 
     def market_events(self, bars, sessions):
         spans = {self.signal, DAY} | ({self.trend} if self.multi else set())
-        return feed(bars, sessions, self.execution, spans, self.config.timeframes.accept_shortened)
+        return feed(bars, sessions, self.execution, spans, self.config.timeframes.accept_shortened,
+                    zone=self.zone)
 
     def replay(self, bars, sessions, first_trade_day=None, last_trade_day=None, events=None,
                flatten_end=False):
@@ -53,11 +57,12 @@ class Engine:
             while event is not None and event[0] <= session.close:
                 stamp, closed, completed, opened = event
                 if stamp >= session.open:
-                    self._exposure(stamp - previous)
-                    self._process(stamp, day, closed, completed, opened, window, enabled)
+                    self._exposure(previous, stamp, session)
+                    self._process(stamp, day, closed, completed, opened, window,
+                                  enabled and session.trading_at(stamp))
                     previous = stamp
                 event = next(events, None)
-            self._exposure(session.close - previous)
+            self._exposure(previous, session.close, session)
             self._expire_buys(session.close, "session_end")
             for symbol in self.queued:
                 self.machines[symbol].finish_entry(symbol in self.portfolio.positions)
@@ -80,10 +85,11 @@ class Engine:
                     self.machines[symbol].finish_entry(held=True)
                 self.universe.reset_symbol(symbol, self.config.regime.er_period)
 
-    def _exposure(self, interval):
-        seconds = interval.total_seconds()
+    def _exposure(self, before, now, session):
         book = self.portfolio
-        if book.positions and seconds:
+        if book.positions and now > before:
+            seconds = sum(max(0, (min(now, end) - max(before, start)).total_seconds())
+                          for start, end in session.segments())
             self.exposure_seconds += seconds
             if book.equity > 0:
                 self.invested_seconds += seconds * book.notional / book.equity
@@ -105,7 +111,7 @@ class Engine:
             "dividend_receivables": sum(book.receivables.values()),
             "transaction_costs": book.fees + book.execution_cost, "fees": book.fees,
             "execution_cost": book.execution_cost, "turnover": book.turnover,
-            "market_seconds": (session.close - session.open).total_seconds(),
+            "market_seconds": sum((end - start).total_seconds() for start, end in session.segments()),
             "exposure_seconds": self.exposure_seconds, "invested_seconds": self.invested_seconds,
         })
         if not self.config.session.allow_overnight and book.positions:
@@ -214,7 +220,7 @@ class Engine:
         if participation == 1:
             return remaining
         # 开盘成交使用最近已完成 K 线估算流动性，不读取正在开始的 K 线成交量。
-        lot = self.config.risk.lot_size
+        lot = self.portfolio.lot_size(symbol)
         return min(remaining, int(self.volume.get(symbol, 0) * participation / lot) * lot)
 
     def _buy_open(self, order, bar):
@@ -279,7 +285,7 @@ class Engine:
         if existing is None:
             quantity = position.shares
             if partial:
-                lot = self.config.risk.lot_size
+                lot = book.lot_size(symbol)
                 quantity = int(quantity * self.config.exit.partial_fraction / lot) * lot
                 if quantity == 0:
                     position.trimmed = True
@@ -307,7 +313,7 @@ class Engine:
         elif daily_halt:
             self._sell(symbol, bar.start, bar.open, "daily_loss_limit")
         elif force_exit is not None and (
-            bar.start >= force_exit or position.opened.astimezone(NY).date() < bar.start.astimezone(NY).date()
+            bar.start >= force_exit or position.opened.astimezone(self.zone).date() < bar.start.astimezone(self.zone).date()
         ):
             self._sell(symbol, bar.start, bar.open, "session_exit")
         elif symbol in self.liquidate:

@@ -44,10 +44,12 @@ class Settings:
     profile: str = "pine"
     balance_pullback_bars: int = 3
     alligator_min_spread_atr: float = 0.10
+    close_trail_atr: float | None = None
+    momentum_lookback: int = 0
 
     @property
     def minimum_bars(self):
-        minimum = max(2 * self.fractal_len + 1, self.atr_len,
+        minimum = max(2 * self.fractal_len + 1, self.atr_len, self.momentum_lookback + 1,
                       self.balance_len + self.balance_offset,
                       max(self.ao_fast, self.ao_slow) + self.ac_len)
         if self.profile == "profitunity":
@@ -70,6 +72,7 @@ class Settings:
             "balance_len": (1, 200), "balance_offset": (0, 100), "ao_fast": (1, 100),
             "ao_slow": (2, 300), "ac_len": (1, 100), "max_units": (1, 20),
             "bullets_required": (2, 5), "atr_len": (1, 100), "balance_pullback_bars": (1, 20),
+            "momentum_lookback": (0, 299),
         }
         for name, (lo, hi) in ranges.items():
             value = getattr(self, name)
@@ -79,6 +82,10 @@ class Settings:
                     "atr_multiple": self.atr_multiple}
         if self.target_r is not None:
             positive["target_r"] = self.target_r
+        if self.close_trail_atr is not None:
+            if not self.trail_stops:
+                raise ValueError("close_trail_atr requires trail_stops")
+            positive["close_trail_atr"] = self.close_trail_atr
         for name, value in positive.items():
             if isinstance(value, bool) or not isinstance(value, (int, float)) \
                     or not math.isfinite(value) or value <= 0:
@@ -102,6 +109,10 @@ def load_settings(path, tick_size, *, profile=None, allow_shorts=True):
 
 def settings_payload(settings):
     values = asdict(settings)
+    if settings.close_trail_atr is None:
+        values.pop("close_trail_atr")
+    if not settings.momentum_lookback:
+        values.pop("momentum_lookback")
     if settings.profile == "pine":
         # 旧股票池和长桥账本按配置逐字段比对。兼容模式保留原序列化格式。
         values.pop("profile")

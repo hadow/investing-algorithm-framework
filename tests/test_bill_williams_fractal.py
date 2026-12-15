@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pandas as pd
 
@@ -50,6 +50,44 @@ def settings(**overrides):
 
 
 class TestFractalReplay(unittest.TestCase):
+    def test_hourly_trend_filter_needs_past_close_and_applies_to_adds(self):
+        cfg = settings(momentum_lookback=5, atr_len=1)
+        raw = candles([101, 102, 105, 104, 103, 104], closes=[100, 100, 101, 103, 103, 103])
+        prepared = strategy.prepare_bars(raw, cfg)
+        before, after = list(prepared.tail(2).itertuples())
+        self.assertTrue(pd.isna(before.price_change))
+        self.assertIsNone(strategy.entry_signal(before, cfg, 1, 0, 0))
+        self.assertEqual(after.price_change, 3)
+        for held in (0, 1):
+            self.assertEqual(strategy.entry_signal(after, cfg, 1, held, held).price, 105.01)
+            self.assertIsNone(strategy.entry_signal(after._replace(price_change=0), cfg, 1, held, held))
+            self.assertIsNone(strategy.entry_signal(after._replace(price_change=-1), cfg, 1, held, held))
+
+    def test_close_trail_preserves_initial_fractal_and_only_tightens(self):
+        cfg = settings(close_trail_atr=8, tick_size=.05)
+        bar = NS(raw_long_stop=90, raw_short_stop=110, Close=100, atr=.91)
+        self.assertEqual(strategy.ratchet_stop(bar, cfg, 1), 90)
+        self.assertEqual(strategy.ratchet_stop(bar, cfg, -1), 110)
+        self.assertEqual(strategy.ratchet_stop(bar, cfg, 1, 90), 92.70)
+        self.assertEqual(strategy.ratchet_stop(bar, cfg, -1, 110), 107.30)
+        for atr in (2, 0, float("nan")):
+            bar.atr = atr
+            self.assertEqual(strategy.ratchet_stop(bar, cfg, 1, 92.70), 92.70)
+            self.assertEqual(strategy.ratchet_stop(bar, cfg, -1, 107.30), 107.30)
+
+    def test_hourly_trend_config_and_legacy_payload(self):
+        cfg = paper.paper_settings(paper.DIRECTORY / "configs/hourly_trend.json", .01)
+        self.assertEqual((cfg.minimum_bars, cfg.max_units, cfg.close_trail_atr), (71, 3, 8))
+        self.assertFalse(cfg.allow_shorts or cfg.use_bullet_exit)
+        for profile in ("pine", "profitunity"):
+            payload = config.settings_payload(settings(profile=profile))
+            self.assertNotIn("momentum_lookback", payload)
+            self.assertNotIn("close_trail_atr", payload)
+        for invalid in ({"momentum_lookback": -1}, {"close_trail_atr": 0},
+                        {"close_trail_atr": 2, "trail_stops": False}):
+            with self.assertRaises(ValueError):
+                settings(**invalid)
+
     def test_confirmation_dedup_and_prefix_causality(self):
         raw = candles([101, 102, 105, 105, 102, 101, 105.01])
         full = strategy.prepare_bars(raw, settings())
@@ -227,6 +265,23 @@ class TestFractalPaper(unittest.TestCase):
         context.create_order.assert_not_called()
         self.assertEqual(paper._round_trigger(99.109, 0.01, OrderSide.SELL), 99.10)
 
+    def test_paper_atr_trail_waits_for_a_new_bar_even_after_restart(self):
+        cfg = settings(use_bullet_exit=False, atr_len=1, close_trail_atr=1)
+        raw = candles([101, 102, 105, 103, 102, 102])
+        instance = NS(symbols=["SPY.US"], market="LONGBRIDGE", data_key="bars",
+                      time_frame="1h", strategy_id="test", minimum_bars=1, settings=cfg)
+        client = NS(paper=True, trading_enabled=True)
+        context = Mock()
+        context.get_orders.return_value = []
+        context.get_position.return_value = NS(amount=1)
+        with TemporaryDirectory() as directory, \
+                patch.object(paper, "latest_completed_us_bar", side_effect=[raw.index[4], raw.index[4], raw.index[5]]), \
+                patch.object(paper, "is_us_regular_session", return_value=False):
+            for size, expected in ((5, 94), (5, 94), (6, 97)):
+                runtime = paper.FractalPaperControls(client, directory)
+                runtime.step(instance, context, {"bars": raw.iloc[:size]})
+                self.assertEqual(runtime.status["protective_stop"], expected)
+
     def test_working_protection_reserves_shares_without_making_position_flat(self):
         cfg = settings(use_bullet_exit=False, atr_len=1)
         raw = candles([101, 102, 105, 103, 102])
@@ -362,6 +417,35 @@ class TestFractalStockPool(unittest.TestCase):
         self.assertEqual(report["selected"][0]["symbol"], "A.US")
         self.assertEqual(report["data_errors"], {"B.US": "confirmed_hourly_grid_mismatch"})
         self.assertEqual(source.signal_candlesticks.call_args_list[0].args[2], cutoff)
+
+    def test_scan_retries_invalid_longbridge_ohlc_with_yahoo(self):
+        cutoff = datetime.fromisoformat("2026-12-04T16:00:00-05:00")
+        now = datetime.fromisoformat("2026-12-07T17:00:00+00:00")
+        expected = pd.date_range(end="2026-12-04T20:30:00Z", periods=5, freq="h").as_unit("us")
+        frame = candles([102, 103, 105, 104, 103], closes=[100, 100, 101, 103, 103]).set_axis(expected)
+        good = [NS(timestamp=stamp, open=o, high=h, low=l, close=c, volume=1000)
+                for stamp, o, h, l, c in frame.itertuples(name=None)]
+        bad = [NS(**{**vars(good[0]), "close": 110}), *good[1:]]
+        daily_index = pd.bdate_range(end="2026-12-04", periods=20, tz="America/New_York")
+        source = Mock(client=object(), yahoo_sources=set())
+        source.signal_candlesticks.side_effect = [bad, bad, good, bad]
+        source.daily.return_value = pd.DataFrame(
+            {"Close": 100, "Volume": 1_000_000, "DollarVolume": 100_000_000}, index=daily_index,
+        )
+        candidates = {"V.US": "payments", "GEV.US": "power", "SPY.US": "index", "BA.US": "aviation"}
+        with patch.object(screener, "history_grid", return_value=(expected, list(daily_index.date))), \
+                patch.object(screener, "yahoo_us_intraday", side_effect=[good, good[1:], RuntimeError("timeout")]) as yahoo:
+            report = screener.scan(source, candidates, settings(atr_len=1), screener.ScanRules(),
+                                   now, (now.date(), cutoff))
+
+        self.assertEqual({row["symbol"] for row in report["selected"]}, {"V.US", "SPY.US"})
+        self.assertEqual(source.yahoo_sources, {("V.US", "1h")})
+        self.assertEqual(yahoo.call_args_list, [call(source.client, symbol, "1h", cutoff, len(expected))
+                                               for symbol in ("V.US", "GEV.US", "BA.US")])
+        self.assertEqual(report["data_errors"], {
+            "GEV.US": "Open and Close must lie within Low and High | yfinance 1h: confirmed_hourly_grid_mismatch",
+            "BA.US": "Open and Close must lie within Low and High | yfinance 1h: timeout",
+        })
 
     def test_pool_rejects_future_snapshot_and_different_settings(self):
         cutoff = datetime.fromisoformat("2026-12-04T16:00:00-05:00")

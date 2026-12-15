@@ -1,0 +1,40 @@
+{
+  "counters": {
+    "sizing_or_gap_rejection": 3
+  },
+  "open_positions": {
+    "GOOGL.US": {
+      "order_id": 67,
+      "sector": "Communication Services",
+      "opened": "2025-11-18 18:30:00+00:00",
+      "signal": {
+        "symbol": "GOOGL.US",
+        "timestamp": "2025-11-18 18:30:00+00:00",
+        "reference": 287.71,
+        "stop": 277.3988918658858,
+        "atr": 4.405540670570984,
+        "efficiency": 0.16855895196506607,
+        "recovery": 5.150636862499503,
+        "regime": "Trending",
+        "setup_start": "2025-11-18 15:30:00+00:00",
+        "setup_low": 278.28,
+        "setup_high": 288.47,
+        "setup_min_rsi": 47.08010300054511,
+        "setup_bars": 4
+      },
+      "stop": 313.6198372214564,
+      "mark": 321.26,
+      "shares": 46,
+      "bought": 46,
+      "buy_value": 13240.35687,
+      "sold": 0,
+      "sell_value": 0,
+      "basis": 287.833845,
+      "risk_paid": 488.9874512542974,
+      "fees": 1.324035687,
+      "trimmed": false,
+      "adverse": -3.703845000000001,
+      "favorable": 40.976155000000006
+    }
+  }
+}

@@ -1,7 +1,7 @@
 """以长桥模拟账户运行多头分形突破，默认执行只读检查。"""
 
 import argparse
-from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+from decimal import Decimal
 import json
 import math
 from pathlib import Path
@@ -28,11 +28,13 @@ from investing_algorithm_framework.infrastructure.longbridge.runtime import (
 if __package__:
     from .profitunity import bullet_exit, entry_signal, prepare_bars, ratchet_stop
     from .profitunity.config import PROFILES, load_settings, settings_payload
+    from .profitunity.indicators.ohlc import round_trigger
     from .profitunity.risk.trailing_stop import protection_for
     from .profitunity.state import Protection
 else:
     from profitunity import bullet_exit, entry_signal, prepare_bars, ratchet_stop
     from profitunity.config import PROFILES, load_settings, settings_payload
+    from profitunity.indicators.ohlc import round_trigger
     from profitunity.risk.trailing_stop import protection_for
     from profitunity.state import Protection
 
@@ -42,10 +44,7 @@ TIME_FRAMES = ("5m", "15m", "30m", "1h", "2h", "4h")
 
 
 def _round_trigger(price, tick_size, side):
-    # 平滑和 ATR 可能产生非报价网格价格。买价上取整，保护卖价下取整。
-    tick = Decimal(str(tick_size))
-    rounding = ROUND_CEILING if side == OrderSide.BUY else ROUND_FLOOR
-    return float((Decimal(str(price)) / tick).to_integral_value(rounding=rounding) * tick)
+    return round_trigger(price, tick_size, buy=side == OrderSide.BUY)
 
 
 def _same_order(order, price, amount, center=None, setup_id=None):
@@ -175,13 +174,17 @@ class FractalPaperControls(RuntimeControls):
             if self._bar is None or self._bar.Index != expected:
                 self._bar = next(prepare_bars(frame, cfg).tail(1).itertuples())
             bar = self._bar
+            new_bar = state["last_bar"] != bar.Index.isoformat()
             state["last_bar"] = bar.Index.isoformat()
             self.status["last_bar"] = state["last_bar"]
             if cfg.profile == "profitunity":
                 self.status.update(regime=int(bar.regime), zone=int(bar.zone), zone_count=int(bar.zone_count))
             if quantity > 0:
                 previous = Protection(stop, stop_reason) if stop is not None else None
-                protection = protection_for(bar, cfg, 1, previous)
+                # 分钟轮询不能在同一根 K 线上先设初始保护、再切换为 ATR 跟踪。
+                protection = previous
+                if previous is None or new_bar or cfg.close_trail_atr is None:
+                    protection = protection_for(bar, cfg, 1, previous)
                 if protection is not None:
                     stop, stop_reason = protection.price, protection.reason
                 if bullet_exit(bar, cfg, 1):
@@ -267,7 +270,8 @@ class FractalPaperControls(RuntimeControls):
                 return
             amount, distance = cfg.qty_per_unit, None
             if self.entry_budget is not None:
-                protection = ratchet_stop(bar, cfg, 1, stop)
+                # 加仓按当前生效的保护价计算风险，避免在同一根信号上重复推进止损。
+                protection = stop if stop is not None else ratchet_stop(bar, cfg, 1)
                 if protection is not None:
                     protection = _round_trigger(protection, cfg.tick_size, OrderSide.SELL)
                 if protection is None or not 0 < protection < price:
@@ -346,7 +350,7 @@ def main():
         label += "-profitunity"
     directory = args.directory or DIRECTORY / "resources" / "paper" / label
     load_dotenv(args.env_file, encoding="utf-8-sig")
-    client = LongbridgeClient(LongbridgeOAuthCredential(), paper=True, trading_enabled=False)
+    client = LongbridgeClient(LongbridgeOAuthCredential(), paper=True, trading_enabled=False, yahoo_warmup=True)
     try:
         with single_runner(directory):
             app = configure_app(client, directory, args.capital,

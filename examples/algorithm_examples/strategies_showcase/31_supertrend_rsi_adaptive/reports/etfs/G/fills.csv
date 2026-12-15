@@ -1,0 +1,3 @@
+order_id,timestamp,symbol,side,shares,price,fee,reason,position_shares,protective_stop
+1,2026-10-08 16:20:00+00:00,SPY.US,buy,25,775.8077099999999,1.9395192749999999,entry,25,774.0426059398759
+2,2026-10-08 16:49:00+00:00,SPY.US,sell,25,773.6798904480361,1.93419972612009,stop,0,

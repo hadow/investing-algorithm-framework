@@ -1,0 +1,2 @@
+symbol,sector,signal_time,entry_time,exit_time,shares,entry,exit,initial_stop,final_stop,exit_reason,regime,fees,initial_risk,net_pnl,r_multiple,mae,mfe,setup_start,setup_low,setup_high,setup_min_rsi,setup_bars
+QQQ.US,Broad ETF,2026-11-25 15:00:00+00:00,2026-11-25 15:00:00+00:00,2026-11-25 15:17:00+00:00,32,618.36903,612.2486386068533,612.5549160648857,612.5549160648857,stop,Trending,3.9379765395419306,199.7905011202347,-199.79050112023418,-0.9999999999999974,-5.814113935114278,1.010970000000043,,,,,
