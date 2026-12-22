@@ -1,0 +1,45 @@
+{
+  "calendar": "XHKG",
+  "timezone": "Asia/Hong_Kong",
+  "currency": "HKD",
+  "variant": "enhanced",
+  "universe": {
+    "benchmark": "2800.HK",
+    "symbols": [
+      "5.HK", "700.HK", "1299.HK", "9988.HK", "2318.HK", "2628.HK",
+      "1024.HK", "3690.HK", "9618.HK", "9888.HK", "9999.HK", "1810.HK",
+      "2382.HK", "883.HK", "1088.HK", "2899.HK", "175.HK", "1211.HK",
+      "2015.HK", "9868.HK", "2269.HK", "291.HK", "2020.HK", "2319.HK",
+      "1.HK", "2.HK", "3.HK", "6.HK", "1929.HK", "12.HK", "16.HK", "17.HK",
+      "19.HK", "20.HK", "27.HK", "66.HK", "83.HK", "101.HK", "135.HK", "144.HK",
+      "151.HK", "267.HK", "285.HK", "288.HK", "293.HK", "316.HK", "322.HK", "358.HK",
+      "386.HK", "388.HK", "390.HK", "669.HK", "688.HK", "728.HK", "762.HK", "857.HK",
+      "868.HK", "914.HK", "939.HK", "941.HK", "960.HK", "981.HK", "992.HK", "1038.HK",
+      "1093.HK", "1099.HK", "1109.HK", "1113.HK", "1177.HK", "1186.HK", "1288.HK", "1336.HK",
+      "1339.HK", "1378.HK", "1398.HK", "1772.HK", "1876.HK", "1919.HK", "1928.HK", "1997.HK",
+      "2018.HK", "2331.HK", "2338.HK", "2388.HK", "2600.HK", "2601.HK", "2618.HK", "2688.HK",
+      "3328.HK", "3692.HK", "3968.HK", "3988.HK", "6030.HK", "6098.HK", "6160.HK", "6618.HK",
+      "6690.HK", "9633.HK", "9961.HK", "9992.HK"
+    ],
+    "max_symbols": 20,
+    "min_atr_pct": 0.012,
+    "max_atr_pct": 0.08,
+    "lookback_days": 20,
+    "min_price": 10,
+    "min_average_dollar_volume": 100000000
+  },
+  "weights": {"trend": 0.28, "momentum": 0.28, "structure": 0.22, "participation": 0.1, "rr": 0.12},
+  "spread": {"entry_above": 12, "exit_below": -4, "ranking": "combined"},
+  "min_rr": 1.3,
+  "benchmark_trend_filter": false,
+  "fee_bps": 18,
+  "allow_overnight": true,
+  "risk": {
+    "initial_cash_hkd": 100000,
+    "risk_per_trade": 0.003,
+    "max_position_weight": 0.15,
+    "max_open_positions": null,
+    "max_portfolio_risk": 0.015,
+    "max_daily_loss": 0.015
+  }
+}

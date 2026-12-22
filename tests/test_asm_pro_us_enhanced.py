@@ -2,7 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from importlib import import_module
 from io import StringIO
 import json
@@ -18,8 +18,8 @@ from tests.test_asm_pro_us_market import (
 from tests.test_asm_pro_us_original import bar, sample, structure
 
 
-api = import_module(f"{PACKAGE}.enhanced")
-space = import_module(f"{PACKAGE}.space")
+api = import_module(f"{PACKAGE}.strategy.enhanced")
+space = import_module(f"{PACKAGE}.strategy.space")
 ONE_BP = enhanced.model_copy(update={"fee_bps": 1.0})
 OTHER = "QQQ.US"
 
@@ -225,6 +225,21 @@ class TestEntry(unittest.TestCase):
         self.gate = api.EntryGate(enhanced, api.Switches())
         gate_row(self.gate, 66)
 
+    def test_custom_rr_applies_to_signal_and_post_decision_quote(self):
+        config = ONE_BP.model_copy(update={"min_rr": 1.3, "spy_trend_filter": False})
+        benchmark = dict(self.benchmark(), htf_aligned_long=False)
+        for rr, expected in ((1.299, False), (1.3, True), (1.5, True)):
+            gate = api.EntryGate(config, api.Switches())
+            gate_row(gate, 66, symbol=OTHER, benchmark=benchmark)
+            row = gate_row(gate, 67, symbol=OTHER, rr_long=rr, benchmark=benchmark)
+            self.assertEqual(row["rr_threshold"], 1.3)
+            self.assertEqual(row["signal_long"], expected)
+            self.assertEqual(row["candidate"], expected)
+        levels = space.Levels(100, 98, 104)
+        self.assertGreater(levels.review(config, 100000, 100000, quote=100.50).shares, 0)
+        self.assertEqual(levels.review(config, 100000, 100000, quote=100.60).reason, "rr_below_min")
+        self.assertEqual(levels.review(ONE_BP, 100000, 100000, quote=100.50).reason, "rr_below_min")
+
     def test_no_cooldown_for_rejection_or_unissued_candidate(self):
         result = gate_row(self.gate, 67, symbol=OTHER)
         self.assertEqual(result["rejected"], ["spy_missing"])
@@ -290,6 +305,46 @@ class TestEntry(unittest.TestCase):
         ):
             self.assertEqual(api.benchmark_check(row, {**good, field: value}), reason)
         self.assertTrue(gate_row(self.gate, 67)["candidate"])
+
+    def test_spy_trend_switch_only_relaxes_market_direction(self):
+        bearish = dict(self.benchmark(), htf_aligned_long=False)
+
+        def decision(enabled, benchmark, **changes):
+            config = enhanced.model_copy(update={"spy_trend_filter": enabled})
+            gate = api.Enhanced(config, history([])).gates[OTHER]
+            gate_row(gate, 66, symbol=OTHER, benchmark=benchmark)
+            return gate_row(gate, 67, symbol=OTHER, benchmark=benchmark, **changes)
+
+        blocked = decision(True, bearish)
+        self.assertTrue(blocked["signal_long"])
+        self.assertFalse(blocked["candidate"])
+        self.assertEqual(blocked["rejected"], ["spy_not_bullish"])
+        self.assertTrue(decision(False, bearish)["candidate"])
+        self.assertTrue(decision(True, self.benchmark())["candidate"])
+        for benchmark, changes, reason in (
+            (None, {}, "spy_missing"),
+            (dict(bearish, higher_count=199), {}, "spy_warmup"),
+            (dict(bearish, htf_end=FIRST.close - MINUTE), {}, "spy_stale"),
+            (dict(bearish, available_at=NORMAL.close + MINUTE), {}, "spy_stale"),
+            (dict(bearish, htf_available_at=NORMAL.close + MINUTE), {}, "spy_stale"),
+            (bearish, {"htf_aligned_long": False}, "higher_bullish"),
+            (bearish, {"held": True}, "flat"),
+            (bearish, {"pending": True}, "no_pending_entry"),
+            (bearish, {"rr_long": 1.7}, "rr_allowed"),
+        ):
+            with self.subTest(reason=reason, changes=changes):
+                result = decision(False, benchmark, **changes)
+                self.assertEqual(result["rejected"], [reason])
+                self.assertFalse(result["candidate"])
+
+    def test_spy_trend_off_still_observes_paper_cutoff(self):
+        cutoff = NORMAL.close + timedelta(seconds=10)
+        row = dict(symbol=OTHER, end=NORMAL.close, start=NORMAL.close - 15 * MINUTE,
+                   htf_end=FIRST.close, paper_at=cutoff)
+        benchmark = dict(self.benchmark(), htf_aligned_long=False, available_at=cutoff)
+        self.assertEqual(api.benchmark_check(row, benchmark, require_bullish=False), "")
+        benchmark["available_at"] += timedelta(microseconds=1)
+        self.assertEqual(api.benchmark_check(row, benchmark, require_bullish=False), "spy_stale")
 
     def test_switches_for_spy_and_rr_are_independent(self):
         gate = api.EntryGate(enhanced, api.Switches(spy_filter=False))

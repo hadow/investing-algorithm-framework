@@ -1,0 +1,35 @@
+{
+  "calendar": "XHKG",
+  "timezone": "Asia/Hong_Kong",
+  "currency": "HKD",
+  "variant": "enhanced",
+  "universe": {
+    "benchmark": "2800.HK",
+    "symbols": [
+      "5.HK", "700.HK", "1299.HK", "9988.HK", "2318.HK", "2628.HK",
+      "1024.HK", "3690.HK", "9618.HK", "9888.HK", "9999.HK", "1810.HK",
+      "2382.HK", "883.HK", "1088.HK", "2899.HK", "175.HK", "1211.HK",
+      "2015.HK", "9868.HK", "2269.HK", "291.HK", "2020.HK", "2319.HK"
+    ],
+    "max_symbols": 20,
+    "min_atr_pct": 0.012,
+    "max_atr_pct": 0.08,
+    "lookback_days": 20,
+    "min_price": 10,
+    "min_average_dollar_volume": 100000000
+  },
+  "weights": {"trend": 0.28, "momentum": 0.28, "structure": 0.22, "participation": 0.1, "rr": 0.12},
+  "spread": {"entry_above": 12, "exit_below": -4, "ranking": "combined"},
+  "min_rr": 1.3,
+  "benchmark_trend_filter": false,
+  "fee_bps": 18,
+  "allow_overnight": true,
+  "risk": {
+    "initial_cash_hkd": 100000,
+    "risk_per_trade": 0.003,
+    "max_position_weight": 0.15,
+    "max_open_positions": null,
+    "max_portfolio_risk": 0.015,
+    "max_daily_loss": 0.015
+  }
+}

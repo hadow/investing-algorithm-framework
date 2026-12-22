@@ -59,6 +59,7 @@ class Observation:
     # 时间和价格口径的假设随分片传递，不参与同一分钟成交内容的判重。
     assumed_at_close: bool = field(default=False, compare=False)
     assumed_raw: bool = field(default=False, compare=False)
+    source: str = field(default="unknown", compare=False)
 
     def __post_init__(self):
         if (self.start.utcoffset() != timedelta(0)
@@ -104,9 +105,10 @@ def _symbol(value):
 
 
 def _observation(row, symbol, start, available, allow_missing_volume, *,
-                 assumed_at_close=False, assumed_raw=False):
+                 assumed_at_close=False, assumed_raw=False, source="unknown"):
     def observation(bar, reason=""):
-        return Observation(symbol, start, available, bar, reason, assumed_at_close, assumed_raw)
+        return Observation(symbol, start, available, bar, reason, assumed_at_close, assumed_raw,
+                           source=source)
 
     # 停牌需要源数据明示。零成交量和缺行均不能直接推断为停牌。
     halted = str(getattr(row, "halted", False)).lower()
@@ -115,7 +117,7 @@ def _observation(row, symbol, start, available, allow_missing_volume, *,
     if halted not in {"false", "0"}:
         raise ValueError("Halted 必须为布尔值或 0/1")
     try:
-        turnover = getattr(row, "turnover", None)
+        turnover = None if source == "yfinance" else getattr(row, "turnover", None)
         prices = tuple(float(value) for value in (row.open, row.high, row.low, row.close))
         volume = None if allow_missing_volume and pd.isna(row.volume) else float(row.volume)
         turnover = None if pd.isna(turnover) else float(turnover)
@@ -176,8 +178,10 @@ def read_history(paths, *, timestamp, symbols=None, start=None, end=None, action
             if available < stamp + MINUTE:
                 raise ValueError("available_at 早于分钟结束")
             days.add(day)
+            source = getattr(row, "source", "unknown")
             rows.append(_observation(row, symbol, stamp, available, allow_missing_volume,
-                                     assumed_at_close=assumed_at_close, assumed_raw=assumed_raw))
+                                     assumed_at_close=assumed_at_close, assumed_raw=assumed_raw,
+                                     source=source if source in ("longbridge", "yfinance") else "unknown"))
 
     # 扫描有独立的交易日范围。全部标的缺行情时仍按交易所时钟发布缺数批次。
     if not days and start is None:

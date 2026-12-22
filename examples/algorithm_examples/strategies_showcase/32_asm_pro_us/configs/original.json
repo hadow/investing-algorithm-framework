@@ -20,7 +20,7 @@
   "universe": {
     "benchmark": "SPY.US",
     "comparison": "QQQ.US",
-    "max_symbols": 40,
+    "max_symbols": 150,
     "lookback_days": 20,
     "min_price": 10,
     "min_average_dollar_volume": 100000000

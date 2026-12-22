@@ -1,5 +1,6 @@
 """ASM Pro 阶段 01。仅使用本地配置，不依赖行情、授权或网络。"""
 
+from hashlib import sha256
 from importlib import import_module
 import json
 import os
@@ -37,19 +38,20 @@ class TestConfig(unittest.TestCase):
         original = config.load_config(ORIGINAL)
         enhanced = config.load_config(ENHANCED)
         self.assertEqual((original.variant, original.min_rr), ("original", 1.2))
-        self.assertEqual((enhanced.variant, enhanced.min_rr), ("enhanced", 1.8))
-        self.assertEqual(original.model_dump(exclude={"variant", "min_rr"}),
-                         enhanced.model_dump(exclude={"variant", "min_rr"}))
+        self.assertEqual((enhanced.variant, enhanced.min_rr), ("enhanced", self.values["min_rr"]))
+        common = {"variant", "min_rr", "spy_trend_filter", "two_stage", "spread", "risk"}
+        self.assertEqual(enhanced.fixed_baseline().risk, original.risk)
+        self.assertEqual(original.model_dump(exclude=common), enhanced.model_dump(exclude=common))
         self.assertEqual(enhanced.risk.model_dump(), {
             "initial_cash_usd": 100000, "risk_per_trade": 0.003,
-            "max_position_weight": 0.15, "max_open_positions": 5,
+            "max_position_weight": 0.15, "max_open_positions": None, "max_portfolio_risk": 0.015,
             "max_daily_loss": 0.015,
         })
         self.assertEqual(enhanced.weights.model_dump(), {
             "trend": 0.28, "momentum": 0.28, "structure": 0.22,
             "participation": 0.10, "rr": 0.12,
         })
-        self.assertEqual(enhanced.universe.max_symbols, 40)
+        self.assertEqual(enhanced.universe.max_symbols, 150)
         self.assertEqual(enhanced.fee_bps, 3)
         self.assertTrue(enhanced.allow_overnight)
 
@@ -60,7 +62,7 @@ class TestConfig(unittest.TestCase):
                                 "structure": 0.44})
 
     def test_required_fields(self):
-        for key in self.values:
+        for key in self.values.keys() - {"spy_trend_filter", "two_stage", "spread"}:
             with self.subTest(missing=key), self.assertRaises(ValueError):
                 config.Config.model_validate(
                     {k: v for k, v in self.values.items() if k != key}
@@ -68,6 +70,23 @@ class TestConfig(unittest.TestCase):
         del self.values["risk"]["risk_per_trade"]
         with self.assertRaisesRegex(ValueError, "risk_per_trade"):
             config.Config.model_validate(self.values)
+
+    def test_spy_trend_filter_is_strict_and_preserves_old_bindings_only_when_on(self):
+        self.reject("spy_trend_filter", 0, 1, "false", "true", None)
+        legacy = self.values.copy()
+        legacy.pop("spy_trend_filter")
+        old = config.Config.model_validate(legacy)
+        self.assertTrue(old.spy_trend_filter)
+        values = old.model_dump(exclude={"spy_trend_filter"}, exclude_none=True)
+        canonical = json.dumps(values, sort_keys=True, separators=(",", ":"))
+        self.assertEqual(old.config_hash(), sha256(canonical.encode()).hexdigest())
+        enabled = config.Config.model_validate(dict(legacy, spy_trend_filter=True))
+        disabled = config.Config.model_validate(dict(legacy, spy_trend_filter=False))
+        self.assertEqual(enabled.config_hash(), old.config_hash())
+        self.assertNotEqual(disabled.config_hash(), old.config_hash())
+        with self.assertRaises(ValueError):
+            config.Config.model_validate(dict(legacy, variant="original", min_rr=1.2,
+                                              spy_trend_filter=False))
 
     def test_timeframes_and_market(self):
         self.reject("timeframes.execution", 1, "0m", "5m")
@@ -85,12 +104,12 @@ class TestConfig(unittest.TestCase):
         self.reject("risk.max_position_weight", 0, -1, 0.16)
 
     def test_universe_and_cost_bounds(self):
-        self.reject("universe.max_symbols", 29, 51, 40.0)
+        self.reject("universe.max_symbols", 29, 151, 150.0)
         self.reject("universe.lookback_days", 19, 21)
         self.reject("universe.min_price", 9.99)
         self.reject("universe.min_average_dollar_volume", 99_999_999)
         self.reject("fee_bps", -1, 10000, True)
-        for size in (30, 50):
+        for size in (30, 40, 50, 150):
             self.values["universe"]["max_symbols"] = size
             self.values["fee_bps"] = 0
             self.assertEqual(config.Config.model_validate(self.values)
@@ -102,7 +121,16 @@ class TestConfig(unittest.TestCase):
         self.reject("data_mode", "longbridge", "paper", "live")
         self.reject("allow_overnight", "true", 1)
         self.reject("variant", "unknown", "original")
-        self.reject("min_rr", 1.2, 0, float("nan"))
+        self.reject("min_rr", -1, 0, "1.3", True, None, float("nan"), float("inf"))
+
+    def test_enhanced_rr_configurable_and_original_fixed(self):
+        low = config.Config.model_validate(dict(self.values, min_rr=1.3))
+        high = config.Config.model_validate(dict(self.values, min_rr=1.8))
+        self.assertEqual((low.min_rr, high.min_rr), (1.3, 1.8))
+        self.assertNotEqual(low.config_hash(), high.config_hash())
+        values = json.loads(ORIGINAL.read_text(encoding="utf-8"))
+        with self.assertRaisesRegex(ValueError, "original 的 min_rr"):
+            config.Config.model_validate(dict(values, min_rr=1.3))
 
     def test_duplicate_field(self):
         with TemporaryDirectory() as directory:
@@ -150,16 +178,34 @@ assert not {"longbridge", "dotenv", "investing_algorithm_framework"} & sys.modul
 
 
 class TestDoctor(unittest.TestCase):
-    def run_doctor(self, *args):
+    def run_doctor(self, *args, script="doctor.py"):
         # 不继承本机授权变量，从空工作目录启动，验证默认路径与当前目录无关。
         env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR")
                if key in os.environ}
         with TemporaryDirectory() as directory:
             return subprocess.run(
                 [sys.executable, "-I", "-B", "-c", OFFLINE_CHECK,
-                 str(DIRECTORY / "doctor.py"), *args],
+                 str(DIRECTORY / script), *args],
                 env=env, cwd=directory, capture_output=True, timeout=30,
             )
+
+    def test_cli_doctor_keeps_offline_boundary(self):
+        result = self.run_doctor("doctor", script="cli.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), json.loads(self.run_doctor().stdout))
+
+    def test_command_specific_help(self):
+        for command, present, absent in (
+            ("backtest", "--slippage-bps", "--source"),
+            ("watch", "--iterations", "--output"),
+            ("fetch", "--cache", "--day"),
+            ("broker", "verify", "--authorize-asm-paper"),
+        ):
+            with self.subTest(command=command):
+                result = self.run_doctor(command, "--help", script="cli.py")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(present.encode(), result.stdout)
+                self.assertNotIn(absent.encode(), result.stdout)
 
     def test_default_offline_start(self):
         result = self.run_doctor()
@@ -167,10 +213,23 @@ class TestDoctor(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), {
             "strategy": "asm_pro_us", "strategy_version": "1.0.0",
             "config_hash": config.load_config(ENHANCED).config_hash(),
+            "min_rr": config.load_config(ENHANCED).min_rr,
+            "spread": {"entry_above": 12, "exit_below": -4, "ranking": "combined"},
+            "risk": config.load_config(ENHANCED).risk.model_dump(),
+            "spy_trend_filter": config.load_config(ENHANCED).spy_trend_filter,
             "variant": "enhanced", "timezone": "America/New_York",
             "calendar": "XNYS", "data_mode": "offline",
             "trading_writes_enabled": False,
         })
+
+    def test_doctor_reports_disabled_spy_trend_filter(self):
+        values = json.loads(ENHANCED.read_text(encoding="utf-8"))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "off.json"
+            path.write_text(json.dumps(dict(values, spy_trend_filter=False)), encoding="utf-8")
+            result = self.run_doctor("doctor", "--config", str(path), script="cli.py")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIs(json.loads(result.stdout)["spy_trend_filter"], False)
 
     def test_explicit_original(self):
         result = self.run_doctor("--config", str(ORIGINAL))

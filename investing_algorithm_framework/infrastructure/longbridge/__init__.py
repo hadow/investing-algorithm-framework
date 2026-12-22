@@ -306,6 +306,7 @@ class LongbridgeClient:
         paper=True,
         trading_enabled=False,
         quote_transport="ws",
+        push_candlestick_mode="realtime",
         on_open_url=open_authorization,
         yahoo_warmup=False,
     ):
@@ -318,6 +319,11 @@ class LongbridgeClient:
             raise ImproperlyConfigured(
                 "quote_transport must be 'ws' or 'http'"
             )
+        if push_candlestick_mode not in ("realtime", "confirmed"):
+            raise ImproperlyConfigured(
+                "push_candlestick_mode must be 'realtime' or 'confirmed'"
+            )
+        self.push_candlestick_mode = push_candlestick_mode
         self.credential = credential or LongbridgeOAuthCredential()
         self.paper = paper
         self.trading_enabled = trading_enabled
@@ -345,8 +351,7 @@ class LongbridgeClient:
     def config(self):
         """首次访问时完成凭据校验和 OAuth 构建，并缓存共用的 SDK 配置。
 
-        SDK 负责令牌缓存与刷新；启用实时 K 线推送模式，使形成中和已确认事件
-        均能进入缓存，再由读取端决定是否包含未完成 K 线。
+        SDK 负责令牌缓存与刷新。默认接收实时 K 线，调用方可显式只订阅确认推送。
         """
         self.credential.initialize()
         api = sdk()
@@ -357,7 +362,11 @@ class LongbridgeClient:
             self.oauth,
             enable_papertrading=self.paper,
             enable_print_quote_packages=False,
-            push_candlestick_mode=api.PushCandlestickMode.Realtime,
+            push_candlestick_mode=(
+                api.PushCandlestickMode.Confirmed
+                if self.push_candlestick_mode == "confirmed"
+                else api.PushCandlestickMode.Realtime
+            ),
             quote_transport=(
                 api.QuoteTransport.Http
                 if self.quote_transport == "http"

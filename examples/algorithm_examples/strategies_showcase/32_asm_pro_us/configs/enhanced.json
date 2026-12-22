@@ -16,11 +16,17 @@
     "participation": 0.1,
     "rr": 0.12
   },
-  "min_rr": 1.8,
+  "min_rr": 1.3,
+  "spread": {
+    "entry_above": 12,
+    "exit_below": -4,
+    "ranking": "combined"
+  },
+  "spy_trend_filter": false,
   "universe": {
     "benchmark": "SPY.US",
     "comparison": "QQQ.US",
-    "max_symbols": 40,
+    "max_symbols": 150,
     "lookback_days": 20,
     "min_price": 10,
     "min_average_dollar_volume": 100000000
@@ -29,7 +35,8 @@
     "initial_cash_usd": 100000,
     "risk_per_trade": 0.003,
     "max_position_weight": 0.15,
-    "max_open_positions": 5,
+    "max_open_positions": null,
+    "max_portfolio_risk": 0.015,
     "max_daily_loss": 0.015
   },
   "fee_bps": 3,

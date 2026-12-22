@@ -21,10 +21,10 @@ from tests.test_asm_pro_us_market import (
 from tests.test_asm_pro_us_universe import A, B, daily_cache, fixed, history, warm_minutes
 
 
-paper = import_module(f"{PACKAGE}.paper")
-play = import_module(f"{PACKAGE}.replay")
-shadow = import_module(f"{PACKAGE}.shadow")
-quotes = import_module(f"{PACKAGE}.quotes")
+paper = import_module(f"{PACKAGE}.engine.paper")
+play = import_module(f"{PACKAGE}.engine.replay")
+shadow = import_module(f"{PACKAGE}.engine.shadow")
+quotes = import_module(f"{PACKAGE}.data.quotes")
 
 
 def rows(session):

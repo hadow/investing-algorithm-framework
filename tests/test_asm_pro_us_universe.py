@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -18,8 +19,8 @@ from tests.test_asm_pro_us_market import (
 )
 
 
-universe = import_module(f"{PACKAGE}.universe")
-scanner = import_module(f"{PACKAGE}.scan")
+universe = import_module(f"{PACKAGE}.strategy.universe")
+scanner = import_module(f"{PACKAGE}.strategy.scan")
 SESSIONS = market.xnys_sessions(date(2024, 5, 1), date(2024, 7, 3))
 A, B, C = "AAA.US", "BBB.US", "CCC.US"
 AMOUNT = 100_000_000
@@ -55,17 +56,79 @@ class TestUniverse(unittest.TestCase):
         daily = daily_cache(names)
         # 最后一个代码以成交额胜出，其余平局按代码升序，不能依赖输入顺序。
         daily[names[-1], NORMAL.date][0] = universe.Daily(10, 1, AMOUNT + 20, NORMAL.close)
-        report = select(names[::-1], daily)
+        settings = enhanced.universe.model_copy(update={"max_symbols": 40})
+        old = enhanced.model_copy(update={"universe": settings})
+        report = select(names[::-1], daily, old)
         self.assertEqual(symbols(report), [names[-1], *names[:39]])
         self.assertEqual(report["selected"][0]["average_turnover"], AMOUNT + 1)
         self.assertEqual(len(report["excluded"]), 10)
         self.assertEqual({r["reason"] for r in report["excluded"]}, {"outside_top_n"})
         self.assertIn("fixed_list_survivorship_bias", report["warnings"])
-        self.assertEqual(select(names, daily), report)
+        self.assertEqual(select(names, daily, old), report)
         for limit in (30, 50):
             settings = enhanced.universe.model_copy(update={"max_symbols": limit})
             cfg = enhanced.model_copy(update={"universe": settings})
             self.assertEqual(len(select(names, daily, cfg)["selected"]), limit)
+
+    def test_asm_membership_and_daily_limit(self):
+        broker = import_module(f"{PACKAGE}.broker.data")
+        members = universe.read_membership(broker.DEFAULT_MEMBERSHIP)
+        stocks = members.visible(HALF.date, NORMAL.close)
+        self.assertEqual(len(stocks), 300)
+        self.assertTrue(all(m.security_type == "common_stock" and s.endswith(".US")
+                            for s, m in stocks.items()))
+        self.assertFalse({"SPY.US", "QQQ.US"} & stocks.keys())
+        legacy = universe.read_membership(
+            broker.ROOT.parent / "28_anchored_session_vwap" / "universe_candidates.csv")
+        self.assertFalse({m.symbol for m in legacy.fixed if m.security_type == "common_stock"}
+                         - stocks.keys())
+        names = sorted(stocks)
+        daily = daily_cache(names)
+        daily[names[-1], NORMAL.date] = [universe.Daily(10, 1, AMOUNT + 20, NORMAL.close)]
+        daily[names[-2], HALF.date] = [universe.Daily(10, 1, AMOUNT * 100, HALF.close)]
+        result = select(names[::-1], daily)
+        self.assertEqual(symbols(result), [names[-1], *names[:149]])
+        self.assertEqual(len(result["monitor"]), 151)
+        self.assertIn(SYMBOL, result["monitor"])
+
+    def test_prepare_warms_only_selected_and_benchmark(self):
+        broker = import_module(f"{PACKAGE}.broker.data")
+        signals = import_module(f"{PACKAGE}.broker.signals")
+        warmed = set()
+        requested = set()
+        sessions = market.xnys_sessions(date(2026, 6, 1), date(2026, 12, 15))
+        prior = sorted(sessions)[:-1]
+
+        def cache(quotes, folder, symbol, period, first, last, *, progress=None):
+            self.assertLessEqual(last, prior[-1])
+            if period == "Day":
+                requested.add(symbol)
+                days = prior[-19:] if symbol == "AAPL.US" else prior[-20:]
+                return [[sessions[d].open.timestamp(), 10, 10, 10, 10, 1, AMOUNT] for d in days]
+            self.assertEqual(period, "Min_15")
+            warmed.add(symbol)
+
+        with TemporaryDirectory() as tmp, patch.object(broker, "cache_rows", cache), \
+                patch.object(signals, "load_bars", return_value=({}, 0)), \
+                patch.object(signals, "prewarm"), redirect_stdout(StringIO()):
+            folder = Path(tmp)
+            broker.prepare(None, enhanced, sessions, broker.DEFAULT_MEMBERSHIP, folder)
+            spec = json.loads((folder / "selection.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(requested), 300)
+            self.assertEqual(spec["symbols"], sorted(requested - {"AAPL.US"})[:150])
+            self.assertEqual(warmed, set(spec["symbols"]) | {SYMBOL})
+            self.assertEqual(spec["excluded"][0]["reason"], "incomplete_daily_window")
+            restored = signals.build(enhanced, sessions, folder)
+            self.assertEqual(restored.pool.selected[0].average_turnover, AMOUNT)
+            self.assertEqual(restored.monitor, sorted(warmed))
+            changed = enhanced.model_copy(update={"spy_trend_filter": not enhanced.spy_trend_filter})
+            with self.assertRaisesRegex(ValueError, "配置不符"):
+                signals.build(changed, sessions, folder)
+            broker.prepare(None, changed, sessions, broker.DEFAULT_MEMBERSHIP, folder)
+            refreshed = signals.build(changed, sessions, folder)
+            self.assertEqual(refreshed.monitor, restored.monitor)
+            self.assertEqual(refreshed.engine.gates[spec["symbols"][0]].spy_trend_filter,
+                             changed.spy_trend_filter)
 
     def test_inclusive_thresholds_and_approximation(self):
         daily = daily_cache([A, B, C])

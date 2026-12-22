@@ -12,13 +12,11 @@ if not __package__:
     __package__ = f"examples.algorithm_examples.strategies_showcase.{script.parent.name}"
 
 from .config import STRATEGY_VERSION, load_config
+from .paths import DEFAULT_CONFIG
 
 
-DEFAULT_CONFIG = Path(__file__).resolve().parent / "configs" / "enhanced.json"
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+def main(argv=None, *, prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__, allow_abbrev=False)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
                         help="本地 JSON 配置路径，默认使用 enhanced.json")
     args = parser.parse_args(argv)
@@ -32,6 +30,11 @@ def main(argv=None):
         "strategy": "asm_pro_us",
         "strategy_version": STRATEGY_VERSION,
         "variant": config.variant,
+        "min_rr": config.min_rr,
+        **({"spread": config.spread.model_dump()} if config.spread else {}),
+        **({"risk": config.risk.model_dump()} if config.risk.max_portfolio_risk else {}),
+        **({"two_stage": config.two_stage.model_dump()} if config.two_stage else {}),
+        **({"spy_trend_filter": config.spy_trend_filter} if config.variant == "enhanced" else {}),
         "config_hash": config.config_hash(),
         "timezone": config.timezone,
         "calendar": config.calendar,

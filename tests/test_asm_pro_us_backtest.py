@@ -16,11 +16,11 @@ from tests.test_asm_pro_us_market import (
 from tests.test_asm_pro_us_universe import A, B, C, daily_cache, fixed, history, warm_minutes
 
 
-ledger = import_module(f"{PACKAGE}.ledger")
-execution = import_module(f"{PACKAGE}.execution")
-bt = import_module(f"{PACKAGE}.backtest")
-api = import_module(f"{PACKAGE}.enhanced")
-scanner = import_module(f"{PACKAGE}.scan")
+ledger = import_module(f"{PACKAGE}.engine.ledger")
+execution = import_module(f"{PACKAGE}.engine.execution")
+bt = import_module(f"{PACKAGE}.engine.backtest")
+api = import_module(f"{PACKAGE}.strategy.enhanced")
+scanner = import_module(f"{PACKAGE}.strategy.scan")
 ONE = enhanced.model_copy(update={"fee_bps": 1.0})
 T = FIRST.open + 15 * MINUTE
 
@@ -79,7 +79,7 @@ class TestAllocation(Case):
 
     def test_four_slots_and_one_winner_regardless_of_order(self):
         for names in ((A, B), (B, A)):
-            book = ledger.Ledger(ONE)
+            book = ledger.Ledger(ONE.fixed_baseline())
             for i in range(4):
                 order = book.reserve(plan(f"S{i}.US"), T, 100000)
                 book.update(ledger.Report(str(i), order.id, T, "fill", 1, 100))

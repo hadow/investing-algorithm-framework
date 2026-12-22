@@ -36,14 +36,14 @@ figure{padding:13px 14px;background:#f2f7f8;border-radius:9px;margin:16px 0}svg{
 <p>信号出现时，A 的收盘价是 100 美元。策略已找到下方保护价 98 和上方目标价 104。买价越高，到止损的距离越远，到目标的距离越短。<strong>这两个方向的变化会同时压低盈亏比。</strong></p>
 <h3>先分清五件事</h3>
 <div class="flow"><strong>出现信号</strong><i>›</i><strong>成为候选</strong><i>›</i><strong>预留资金</strong><i>›</i><strong>提交委托</strong><i>›</i><strong>确认成交</strong></div>
-<p>策略只做多，不融资、不加仓。它先要求市场和个股大趋势向上，再等短期动量增强。接着看上方还有多少空间，最后让同一批股票竞争有限的资金。空头分用于比较和退出。只有确认成交后，账户才增加持股。</p>
+<p>当前增强版只做多，不融资、不加仓。每 15 分钟用多头分减空头分。分差 &gt; 12 且净 RR ≥ 1.3 时可以入选。分差 &lt; −4 时触发退出。多头 43 分、空头 30 分时，分差为 13，可以通过方向检查。分差与净 RR 都相同时，4 小时 Supertrend 看多者优先。</p>
 <h3>按页阅读</h3>
 <div class="contents"><a href="#p2"><span>02</span>选股与时钟　哪根线已经可见</a><a href="#p3"><span>03</span>支撑与阻力　计划能承受多大风险</a><a href="#p4"><span>04</span>评分与触发　为什么是这一根</a><a href="#p5"><span>05</span>资金与排序　最后一个名额给谁</a><a href="#p6"><span>06</span>报价实验　自己试试一美分</a><a href="#p7"><span>07</span>持仓与退出　分三批怎么算</a><a href="#p8"><span>08</span>运行与排查　从记录找拒绝原因</a><a href="#p9"><span>09</span>自测与答案　判断四个边界</a></div>
-<p class="source"><b>阅读约定</b>全篇采用项目 enhanced 默认参数和美东正盘时间。案例价格、评分及成交均为教学假设。网页可离线使用，不读取账户、不发送订单。</p></main><footer><span>ASM PRO　 ·　导读</span><b>01　/　09</b></footer></section>
+<p class="source"><b>阅读约定</b>后续算例沿用 R1 基准（67 分、净 RR 1.8），使用美东正盘时间和假设数据。最新分差条件详见 <a href="README.md#增强版分差模式">README</a>。网页不读取账户、不发送订单。</p></main><footer><span>ASM PRO　 ·　导读</span><b>01　/　09</b></footer></section>
 <section class="page" id="p2"><header><b>ASM PRO　/　美股多标的策略</b><span>ENHANCED　·　1.0.0</span></header><main><div class="kicker">02　/　选股与时钟</div><h2>先确定今天能看谁、能看到什么时候</h2>
 <p class="lead">开盘前决定可交易名单。开盘后，每隔 15 分钟让所有标的在同一个时点接受评估。两次评估之间仍要处理已有持仓和订单。</p>
 <h3>盘前先筛流动性</h3>
-<p>只用上一交易日收盘时已知的普通股名单和未复权日线。昨收至少 10 美元，过去 20 个完整交易日的日均成交额至少 1 亿美元。按成交额均值从高到低选前 40，平手按代码升序。缺成交额时用当日收盘价乘成交量估算并标记。</p>
+<p>默认母池有 300 只普通股。只用前收盘已知名单和未复权日线。昨收至少 10 美元，过去 20 个完整交易日日均成交额至少 1 亿美元。按均值降序取前 150，平手按代码升序。缺成交额时用当日收盘价乘成交量估算并标记。</p>
 <p>例如，A 昨收 99 美元，20 日成交额合计 30 亿美元，均值为 1.5 亿美元。它通过最低要求，但还要看排名。<strong>SPY 用来判断市场方向，QQQ 用于对照</strong>，两者都不占普通股入选名额。</p>
 <h3>四种时间尺度各管一件事</h3>
 <table class="tight wide"><tr><th>周期</th><th>职责</th><th>典型问题</th></tr><tr><td>日线</td><td>冻结股票池</td><td>昨天收盘时已有 20 天完整数据吗？</td></tr><tr><td>240 分钟</td><td>方向过滤</td><td>个股和 SPY 的上一完整趋势段都向上吗？</td></tr><tr><td>15 分钟</td><td>评分与排序</td><td>这根收盘后是否出现了新的触发？</td></tr><tr><td>1 分钟与报价</td><td>执行与保护</td><td>现在的报价还能买多少？止损触发了吗？</td></tr></table>
@@ -55,7 +55,7 @@ figure{padding:13px 14px;background:#f2f7f8;border-radius:9px;margin:16px 0}svg{
 <g font-size="14" text-anchor="middle"><rect x="66" y="75" width="326" height="54" rx="5" fill="#ffebde"/><text x="229" y="96" fill="#963918">13:15 至 13:30</text><text x="229" y="117" fill="#963918">开始时第一段还没结束，不能用</text><rect x="406" y="75" width="236" height="54" rx="5" fill="#d6eee6"/><text x="524" y="96" fill="#005d55">13:30 至 13:45</text><text x="524" y="117" fill="#005d55">可用已确认的第一段</text></g></svg><figcaption>下排放大了交界处的两根信号线。判断依据是信号线的开始时间。</figcaption></figure>
 <p>正常日有 26 根信号线。13:00 收盘的半日市有 14 根，只保留一段短高周期。系统不从次日借用分钟凑满 240 分钟。</p>
 <div class="box"><b>为什么新入选的股票可能整天都不能买？</b><br>至少需要 200 根信号线、200 根高周期线、此前 20 个交易日的完整日线和足够的同一时段成交量。高周期每天通常只有两根，单靠最近 20 天远远不够。预热不足仍须管理已有仓位。</div>
-<p class="source"><b>代码索引</b>universe.py · freeze　/　events.py · DecisionInput、MarketStream._decision</p></main><footer><span>ASM PRO　 ·　选股与时钟</span><b>02　/　09</b></footer></section>
+<p class="source"><b>代码索引</b>strategy/universe.py · freeze　/　data/events.py · DecisionInput、MarketStream._decision</p></main><footer><span>ASM PRO　 ·　选股与时钟</span><b>02　/　09</b></footer></section>
 <section class="page" id="p3"><header><b>ASM PRO　/　美股多标的策略</b><span>ENHANCED　·　1.0.0</span></header><main><div class="kicker">03　/　支撑与阻力</div><h2>先画出能接受的止损和上方目标</h2>
 <p class="lead">假设 A 已入选。13:45 这根信号线的收盘价为 100 美元，近期每根信号线的典型波幅 ATR 为 1 美元。上方阻力越近，留给交易的空间越少。</p>
 <figure><svg viewBox="0 0 650 190" role="img" aria-label="支撑九十八点三五，保护价九十八，信号价一百，目标一百零四，阻力一百零四点零五">
@@ -74,7 +74,7 @@ figure{padding:13px 14px;background:#f2f7f8;border-radius:9px;margin:16px 0}svg{
 每股净空间 U = T × (1 − k) − E × (1 + k) = <b>3.9388</b><br>
 净盈亏比 RR = U ÷ D = <b>1.9126</b>　通过最低要求 1.8</div>
 <p><strong>与原版比较</strong>　原版用入场价加两倍风险距离构造第二目标，再反算 RR，结果通常接近 2。增强版先找市场已经给出的阻力，再检验可用空间。即使图上仍能画出 2R，附近有阻力也可能被拒绝。</p>
-<p class="source"><b>代码索引</b>structure.py · risk　/　enhanced.py · nearest、components　/　space.py · net_space</p></main><footer><span>ASM PRO　 ·　支撑与阻力</span><b>03　/　09</b></footer></section>
+<p class="source"><b>代码索引</b>strategy/structure.py · risk　/　strategy/enhanced.py · nearest、components　/　strategy/space.py · net_space</p></main><footer><span>ASM PRO　 ·　支撑与阻力</span><b>03　/　09</b></footer></section>
 <section class="page" id="p4"><header><b>ASM PRO　/　美股多标的策略</b><span>ENHANCED　·　1.0.0</span></header><main><div class="kicker">04　/　评分与触发</div><h2>为什么 69.75 分能触发，79 分却可能不行？</h2>
 <p class="lead">评分衡量当前状态，触发还要看它如何变化。假设 A 上一根多头得分为 65，本根符合趋势环境。下面把多头分完整算一遍。</p>
 <div class="weights"><span style="flex:28">趋势 28%</span><span style="flex:28">动量 28%</span><span style="flex:22">结构 22%</span><span style="flex:10">量 10%</span><span style="flex:12">RR 12%</span></div>
@@ -89,10 +89,10 @@ figure{padding:13px 14px;background:#f2f7f8;border-radius:9px;margin:16px 0}svg{
 <p>基础分约 67.65。个股上一完整高周期的 55 期指数均线（EMA55）高于 EMA200，收盘价也高于 EMA55。若该周期 ADX 为 25，高周期得分就是 65 + 0.35 × N(25,10,35) = 86。</p>
 <div class="math">环境调整后 = (67.6535 × 82% + 86 × 18%) × 1.05 ≈ <b>74.50</b><br>EMA3 平滑后 = 65 × 50% + 74.5037 × 50% ≈ <b>69.75</b></div>
 <p>ADX 衡量趋势强度，ER 衡量 34 根内净位移占总路径的比例。ADX ≥ 20 且 ER ≥ 0.22 时乘 1.05。ADX ≤ 16、ER ≤ 0.17 且布林带宽低于其 100 根均值的 95% 时乘 0.65，并禁止开仓。其余环境乘 0.90。</p>
-<h3>分数合格后，检查是不是一次新机会</h3>
+<h3>R1 基准示例 · 单根信号触发条件</h3>
 <p>多头分 ≥ 67，领先空头<strong>严格超过 8 分</strong>，趋势和动量各 ≥ 45。个股与同批 SPY 高周期都要多头，非震荡，且净 RR ≥ 1.8。另须满足以下任一触发方式。</p>
 <div class="grid"><div><h3>上穿</h3><p>上根低于 67，本根达到或超过 67。案例从 65 涨到 69.75，若空头分为 55，领先 14.75 分。</p></div><div><h3>加速</h3><p>本根至少 80，且增分严格超过 2。78 → 79 未达到 80。78 → 80 增分恰好为 2，也不触发。</p></div></div>
-<p class="source"><b>代码索引</b>indicators.py · regime　/　signals.py · Scores、Signals　/　enhanced.py · EntryGate</p></main><footer><span>ASM PRO　 ·　评分与触发</span><b>04　/　09</b></footer></section>
+<p class="source"><b>代码索引</b>strategy/indicators.py · regime　/　strategy/signals.py · Scores、Signals　/　strategy/enhanced.py · EntryGate</p></main><footer><span>ASM PRO　 ·　评分与触发</span><b>04　/　09</b></footer></section>
 <section class="page" id="p5"><header><b>ASM PRO　/　美股多标的策略</b><span>ENHANCED　·　1.0.0</span></header><main><div class="kicker">05　/　资金与排序</div><h2>五个名额，最后一个应该给谁？</h2>
 <p class="lead">把每只股票都当成一笔独立交易，会高估购买力。ASM 让所有标的共享同一份美元现金，先处理旧订单和退出，再分配这一批的新机会。</p>
 <h3>先排队，再看剩余预算</h3>
@@ -109,7 +109,7 @@ figure{padding:13px 14px;background:#f2f7f8;border-radius:9px;margin:16px 0}svg{
 <div class="box"><b>取三者最小值，先预留 145 股。</b><br>冻结现金 14,504.35 美元，计划风险 298.61 美元，剩余可用现金 25,495.65 美元。账户还有现金，但第五个名额已用完，B 和 C 不能再开仓。</div>
 <h3>什么时候启动冷却？</h3>
 <p>增强版从成功预留资金、发出入场意图时开始计数。该股至少间隔 6 根信号线才可再次触发。普通候选被拒绝不会启动冷却。持仓期间的新信号只作记录，不加仓，也不重置原止损。</p>
-<p class="source"><b>代码索引</b>scan.py · rank_candidates　/　ledger.py · reserve、occupied　/　space.py · Levels.review</p></main><footer><span>ASM PRO　 ·　资金与排序</span><b>05　/　09</b></footer></section>
+<p class="source"><b>代码索引</b>strategy/scan.py · rank_candidates　/　engine/ledger.py · reserve、occupied　/　strategy/space.py · Levels.review</p></main><footer><span>ASM PRO　 ·　资金与排序</span><b>05　/　09</b></footer></section>
 <section class="page" id="p6"><header><b>ASM PRO　/　美股多标的策略</b><span>ENHANCED　·　1.0.0</span></header><main><div class="kicker">06　/　报价实验</div><h2>动手试一试，哪一分钱改变了决定？</h2>
 <p class="lead">延续 A 的买入计划。固定保护价 98、目标价 104、已批准上限 145 股。报价变化时，只换入新的买入价格 Q，重新计算净空间、风险和股数。</p>
 <div class="math">D(Q) = Q × 1.0003 − 98 × 0.9997<br>U(Q) = 104 × 0.9997 − Q × 1.0003<br><b>保留条件</b>　U(Q) ≥ 1.8 × D(Q)，且预算与现金充足</div>
@@ -127,7 +127,7 @@ figure{padding:13px 14px;background:#f2f7f8;border-radius:9px;margin:16px 0}svg{
 <h3>为什么不能简单地少买几股？</h3>
 <p>在单边按比例计费时，把数量减半，每股风险和每股空间的比例不变。100.09 美元时，即使只买 1 股也达不到 1.8。解上面的不等式，最高报价约为 <em>100.08279 美元</em>，按美分报价就能看清分界。</p>
 <p>反过来，99.90 美元的风险预算允许 153 股，但之前只批准了 145 股。复核可以维持、缩量或拒绝，不能追加预算。100.05 美元对应的 142 股仍要等券商确认成交。</p>
-<p class="source"><b>实验边界</b>沿用上页 40,000 美元可用现金，假设券商可用美元充足。未引入最低佣金、滑点和其他费用。代码见 space.py · Levels.review。</p></main><footer><span>ASM PRO　 ·　报价实验</span><b>06　/　09</b></footer></section>
+<p class="source"><b>实验边界</b>沿用上页 40,000 美元可用现金，假设券商可用美元充足。未引入最低佣金、滑点和其他费用。代码见 strategy/space.py · Levels.review。</p></main><footer><span>ASM PRO　 ·　报价实验</span><b>06　/　09</b></footer></section>
 <section class="page" id="p7"><header><b>ASM PRO　/　美股多标的策略</b><span>ENHANCED　·　1.0.0</span></header><main><div class="kicker">07　/　持仓与退出</div><h2>真正成交后，如何把 142 股分三次卖出？</h2>
 <p class="lead">假设 142 股全部以均价 F = 100.05 美元成交。初始保护价仍为 98，目标仍为 104。成交均价决定第一止盈位置，原计划决定最终目标。</p>
 <div class="math">每股价格风险 R = F − S = <b>2.05</b><br>第一止盈价 = F + R = <b>102.10</b>　　第二止盈价 = T = <b>104.00</b><br><small>R 用价格差计算。仓位预算使用的 D 则包含买卖双方费用。</small></div>
@@ -167,10 +167,10 @@ figure{padding:13px 14px;background:#f2f7f8;border-radius:9px;margin:16px 0}svg{
 <div class="qa"><strong>04　昨收净值 100,000，今天跌至 98,500 又回升到 99,000，可以恢复买入吗？</strong><p><b>当天不能。</b> 触及 −1.50% 就锁定新增风险，取消待买入，继续处理保护和退出。反弹不解除锁定。首日以初始资金为基准，计算包括浮动盈亏和费用。触发线不保证损失止于 1.50%。</p></div>
 <h3>从讲义回到工程</h3>
 <table class="tight wide"><tr><th>想核对什么</th><th>策略目录下的文件</th></tr>
-<tr><td>参数与信号</td><td>configs/enhanced.json、indicators.py、signals.py、enhanced.py</td></tr>
-<tr><td>排序与资金</td><td>universe.py、scan.py、space.py、ledger.py</td></tr>
-<tr><td>本地与券商执行</td><td>execution.py、broker_signals.py、broker_orders.py、broker_paper.py</td></tr>
-<tr><td>验证结果与局限</td><td>RESEARCH_RESULTS.md、ACCEPTANCE_REPORT.md、IMPLEMENTATION_STATUS.md</td></tr></table>
+<tr><td>参数与信号</td><td>configs/enhanced.json、strategy/indicators.py、strategy/signals.py、strategy/enhanced.py</td></tr>
+<tr><td>排序与资金</td><td>strategy/universe.py、strategy/scan.py、strategy/space.py、engine/ledger.py</td></tr>
+<tr><td>本地与券商执行</td><td>engine/execution.py、broker/signals.py、broker/orders.py、broker/paper.py</td></tr>
+<tr><td>验证结果与局限</td><td>docs/RESEARCH_RESULTS.md、docs/ACCEPTANCE_REPORT.md、IMPLEMENTATION_STATUS.md</td></tr></table>
 <div class="note"><b>如何理解研究结果</b>　项目 R1 的两个预登记区间内，ASM 各分支均未实际入场。样本不能估计单笔净期望，零回撤也无法证明风险低。固定母池会带来幸存者偏差。还要核对公司行动、真实接收时间和费用。讲义中的盈利路径仅用于练习计算。</div>
 <p class="source"><b>版本说明</b>依据仓库 CODEX_ASM_PRO_US.md、策略 1.0.0 及 2026-12-14 追加的券商模拟规则编写。原指标为 FarbodGhasemlu 的 Apex Signal Matrix Pro，来源与许可见项目 README。</p></main><footer><span>ASM PRO　 ·　自测与答案</span><b>09　/　09</b></footer></section>
 <script>

@@ -18,10 +18,10 @@ from tests.test_asm_pro_us_market import (
 )
 
 
-ind = import_module(f"{PACKAGE}.indicators")
-structure = import_module(f"{PACKAGE}.structure")
-signals = import_module(f"{PACKAGE}.signals")
-api = import_module(f"{PACKAGE}.original")
+ind = import_module(f"{PACKAGE}.strategy.indicators")
+structure = import_module(f"{PACKAGE}.strategy.structure")
+signals = import_module(f"{PACKAGE}.strategy.signals")
+api = import_module(f"{PACKAGE}.strategy.original")
 
 
 def bar(i, price=100, *, high=None, low=None, volume=10):

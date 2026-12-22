@@ -16,10 +16,12 @@ from tests.test_asm_pro_us import ENHANCED, ORIGINAL, PACKAGE, config
 
 
 market = import_module(f"{PACKAGE}.market")
-events = import_module(f"{PACKAGE}.events")
-actions = import_module(f"{PACKAGE}.actions")
+events = import_module(f"{PACKAGE}.data.events")
+actions = import_module(f"{PACKAGE}.data.actions")
 cli = import_module(f"{PACKAGE}.cli")
-enhanced = config.load_config(ENHANCED)
+# 手算基准固定为 R1，避免本机运行配置改变历史回归样本的预期。
+enhanced = config.load_config(ENHANCED).model_copy(
+    update={"min_rr": 1.8, "spy_trend_filter": True, "two_stage": None, "spread": None})
 original = config.load_config(ORIGINAL)
 MINUTE = market.MINUTE
 SYMBOL = "SPY.US"

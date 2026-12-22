@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -19,11 +20,11 @@ from tests.test_asm_pro_us_market import (
 from tests.test_asm_pro_us_universe import A, B, daily_cache, fixed, history, warm_minutes
 
 
-data = import_module(f"{PACKAGE}.research_data")
-models = import_module(f"{PACKAGE}.research_models")
-stats = import_module(f"{PACKAGE}.research_stats")
-research = import_module(f"{PACKAGE}.research")
-universe = import_module(f"{PACKAGE}.universe")
+data = import_module(f"{PACKAGE}.studies.history.research_data")
+models = import_module(f"{PACKAGE}.studies.history.research_models")
+stats = import_module(f"{PACKAGE}.studies.history.research_stats")
+research = import_module(f"{PACKAGE}.studies.history.research")
+universe = import_module(f"{PACKAGE}.strategy.universe")
 FULL = next(m for m in models.MODELS if m.name == "full")
 
 
@@ -101,6 +102,19 @@ class TestTiming(unittest.TestCase):
 
 
 class TestResearchAccounts(unittest.TestCase):
+    def test_r1_spy_controls_remain_fixed(self):
+        disabled = enhanced.model_copy(update={"spy_trend_filter": False, "min_rr": 1.3})
+        with patch.object(research, "load_config", side_effect=[original, disabled]), \
+                patch.object(research, "load_inputs", side_effect=ValueError("到此为止")) as read, \
+                self.assertRaisesRegex(ValueError, "到此为止"):
+            research.run(SimpleNamespace())
+        self.assertTrue(read.call_args.args[1].spy_trend_filter)
+        self.assertIsNone(read.call_args.args[1].two_stage)
+        self.assertIsNone(read.call_args.args[1].spread)
+        self.assertEqual(read.call_args.args[1].min_rr, 1.8)
+        self.assertEqual(disabled.min_rr, 1.3)
+        self.assertFalse(disabled.spy_trend_filter)
+
     def test_factor_only_switches_and_cost_before_score(self):
         for model in models.MODELS[1:6]:
             self.assertEqual(sum(model.switches.model_dump().values()), 1)
@@ -141,7 +155,7 @@ class TestResearchAccounts(unittest.TestCase):
         sim.open_minute(T, {A: 100})
         sim.close_minute(T + MINUTE, {A: candle(T, 100, 99, 105, 103)})
         self.assertEqual(book.positions[A].shares, 148)
-        action = import_module(f"{PACKAGE}.actions")
+        action = import_module(f"{PACKAGE}.data.actions")
         book.session(NORMAL, [action.ActionEvent(NORMAL.open, action.CorporateAction(
             A, NORMAL.date, split_ratio=2, cash_dividend=1, pay_date=HALF.date))])
         book.exit(A, NORMAL.open, "score")

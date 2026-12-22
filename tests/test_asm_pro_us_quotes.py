@@ -1,5 +1,6 @@
 """阶段 07。仅用确定性行情和禁止交易的假客户端，不使用授权或网络。"""
 
+from collections import defaultdict
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import timedelta
 from importlib import import_module
@@ -18,18 +19,20 @@ from investing_algorithm_framework import Task
 from investing_algorithm_framework.infrastructure import longbridge
 from tests.test_asm_pro_us import PACKAGE
 from tests.test_asm_pro_us_market import (
-    HALF, MINUTE, NORMAL, SYMBOL, cli, enhanced, frame, market, minute, source,
+    FIRST, HALF, MINUTE, NORMAL, SYMBOL, cli, enhanced, frame, market, minute, source,
 )
 from tests.test_asm_pro_us_universe import (
     A, B, C, SESSIONS, daily_cache, fixed, history, scanner,
 )
 
 
-quotes = import_module(f"{PACKAGE}.quotes")
-fetch = import_module(f"{PACKAGE}.fetch")
-watch = import_module(f"{PACKAGE}.watch")
+quotes = import_module(f"{PACKAGE}.data.quotes")
+broker = import_module(f"{PACKAGE}.broker.history")
+signals = import_module(f"{PACKAGE}.broker.signals")
+fetch = import_module(f"{PACKAGE}.data.fetch")
+watch = import_module(f"{PACKAGE}.data.watch")
 API = SimpleNamespace(
-    Market=SimpleNamespace(US="US"), Period=SimpleNamespace(Min_1="1m"),
+    Market=SimpleNamespace(US="US"), Period=SimpleNamespace(Min_1="1m", Min_15="15m", Day="1d"),
     AdjustType=SimpleNamespace(NoAdjust="raw"), TradeSessions=SimpleNamespace(Intraday="regular"),
 )
 
@@ -37,6 +40,12 @@ API = SimpleNamespace(
 def candles(session):
     return [SimpleNamespace(timestamp=r.start, open=100, low=99, high=101,
                             close=100, volume=10, turnover=1000) for r in source(session)]
+
+
+def quota_error(code=301607):
+    exc = RuntimeError("sensitive provider details")
+    exc.code = code
+    return exc
 
 
 class FakeClient:
@@ -232,6 +241,129 @@ class TestReadOnly(unittest.TestCase):
         sleep.assert_called_once_with(1)
         self.assertIn(1, self.sleeps)
         self.assertEqual(len(self.client.requests), 3)
+
+    def test_quota_only_fills_missing_and_keeps_cached_source(self):
+        self.client.failures = [quota_error()]
+        local = minute(HALF.open, price=98, delay=1)
+        with patch.object(quotes, "yahoo_candles", return_value=candles(HALF)) as yahoo:
+            result = self.get([local])
+            self.assertEqual(result["sources"], {"unknown": 1, "yfinance": 209})
+            self.assertEqual(result["status"], "complete")
+            self.assertEqual(self.get()["sources"], result["sources"])
+            yahoo.assert_called_once_with(SYMBOL, HALF.date, HALF.date, "1m", adjusted=False)
+            self.assertEqual(self.get(symbol=A)["sources"], {"longbridge": 210})
+        stored = market.read_history([fetch.shard(self.root, SYMBOL, HALF.date)], timestamp="start")
+        self.assertEqual(stored.observations[0], local)
+        self.assertTrue(stored.observations[1].assumed_raw)
+        self.assertIsNone(stored.observations[1].bar.turnover)
+        self.assertIsNone(self.quotes.blocked)
+        self.assertEqual(len(self.client.requests), 2)
+
+    def test_quota_scoped_to_symbol_and_month(self):
+        self.client.failures = [quota_error("301607")]
+        day = NORMAL.date
+        with patch.object(quotes, "now_utc", return_value=NORMAL.close) as clock:
+            self.assertIsNone(self.quotes.broker_history(A, "Day", day, day))
+            self.assertIsNone(self.quotes.broker_history(A, "Min_15", day, day))
+            self.assertIsNotNone(self.quotes.broker_history(B, "Day", day, day))
+            clock.return_value += timedelta(days=35)
+            self.assertIsNotNone(self.quotes.broker_history(A, "Day", day, day))
+        self.assertEqual(len(self.client.requests), 3)
+
+    def test_strict_fallback_and_redaction(self):
+        with patch.object(quotes, "yahoo_candles", side_effect=quotes.YahooHistoryError("secret")) as yf:
+            self.client.failures = [quota_error(403)]
+            self.assertEqual(self.get()["status"], "quote_permission")
+            yf.assert_not_called()
+            self.client.failures = [RuntimeError("code=301607")]
+            result = self.get()
+            self.assertEqual(result["status"], "yfinance_unavailable")
+            self.assertNotIn("secret", str(result))
+            self.assertIsNone(self.quotes.blocked)
+            self.assertFalse(fetch.shard(self.root, SYMBOL, HALF.date).exists())
+
+    def test_daily_and_minute_repair_on_quota(self):
+        self.client.failures = [quota_error()]
+        day = HALF.date
+        args = self.quotes, self.root, SYMBOL
+        rows = candles(HALF)
+        with patch.object(quotes, "yahoo_candles", side_effect=[[rows[0]], rows[:1], rows]) as yf, \
+                patch.object(broker, "now_utc", return_value=HALF.close + timedelta(days=1)):
+            daily = broker.cache_rows(*args, "Day", day, day)
+            self.assertIsNone(daily[0][-1])
+            broker.cache_rows(*args, "Min_15", day, day)
+            expected = {HALF.open, HALF.open + 15 * MINUTE}
+            spec = {"ranges": [(day, day)]}
+            valid, gaps = signals.load_bars(SYMBOL, spec, self.root, expected, self.quotes)
+            self.assertEqual(gaps, 1)
+            self.assertEqual(valid[HALF.open + 15 * MINUTE].volume, 150)
+            self.assertEqual(signals.load_bars(SYMBOL, spec, self.root, expected)[0], valid)
+            self.assertEqual([c.args[3] for c in yf.call_args_list], ["1d", "15m", "1m"])
+            self.assertEqual(len(self.client.requests), 1)
+            self.quotes.yahoo_sources.clear()
+            self.assertEqual(broker.cache_rows(*args, "Day", day, day), daily)
+            self.assertIn((SYMBOL, "1d"), self.quotes.yahoo_sources)
+
+    def test_mixed_retention_keeps_hourly_out_of_signal_bars(self):
+        self.client.failures = [quota_error()]
+        first, last = FIRST.date, NORMAL.date
+        hourly = candles(FIRST)[::60]
+        quarters = candles(NORMAL)[::15]
+        with patch.object(broker, "now_utc", return_value=NORMAL.close + timedelta(days=59)), \
+                patch.object(quotes, "yahoo_candles", side_effect=[hourly, quarters]) as yf:
+            broker.cache_rows(self.quotes, self.root, SYMBOL, "Min_15", first, last)
+            self.assertEqual([c.args[1:] for c in yf.call_args_list],
+                             [(first, first, "1h"), (last, last, "15m")])
+        sessions = [FIRST, NORMAL]
+        expected = {start for session in sessions for start, _, _ in signals.buckets(session, 15)}
+        by_day = defaultdict(dict)
+        valid, gaps = signals.load_bars(SYMBOL, {"ranges": [(first, last)]}, self.root, expected,
+                                        self.quotes, hourly=by_day)
+        self.assertEqual((len(valid), gaps), (26, 26))
+        engine = signals.Enhanced(enhanced, history(names=(SYMBOL,)))
+        signals.prewarm(engine, sessions, {t: {SYMBOL: b} for t, b in valid.items()}, by_day)
+        book = engine.stream.closed[SYMBOL]
+        self.assertEqual(len(book[15]), 26)
+        self.assertEqual(len(book[240]), 4)
+        self.assertEqual(book[240][FIRST.close].volume, 30)
+        self.assertEqual(book[1440][FIRST.close].volume, 70)
+        self.assertEqual(min(book[15]), NORMAL.open + 15 * MINUTE)
+        self.assertFalse(book[1])
+
+    def test_half_day_hourly_needs_real_tail(self):
+        parts = {r.timestamp: (100, 101, 99, 100, 10) for r in candles(HALF)[::60]}
+        windows = signals._hourly_windows(HALF, {A: parts})
+        self.assertEqual({n for n, _ in windows[HALF.close]}, {240, 1440})
+        bar = windows[HALF.close][0][1]
+        self.assertTrue(bar.shortened)
+        self.assertEqual(bar.available_at, HALF.close)
+        parts.pop(max(parts))
+        self.assertFalse(signals._hourly_windows(HALF, {A: parts}))
+
+    def test_hourly_retry_fills_only_missing_and_reports_remaining(self):
+        self.client.failures = [quota_error()]
+        first, last = NORMAL.date, HALF.date
+        full, half = candles(NORMAL)[::60], candles(HALF)[::60]
+        retry = candles(HALF)[::60]
+        retry[0].volume = 999
+        with patch.object(broker, "now_utc", return_value=HALF.close + timedelta(days=90)), \
+                patch.object(quotes, "yahoo_candles", side_effect=[full + half[:2], retry[:3]]) as yf:
+            broker.cache_rows(self.quotes, self.root, SYMBOL, "Min_15", first, last)
+            self.assertEqual(yf.call_args_list[-1].args, (SYMBOL, last, last, "1h"))
+        expected = {t for session in (NORMAL, HALF) for t, _, _ in signals.buckets(session, 15)}
+        hourly, gaps = defaultdict(dict), {}
+        valid, _ = signals.load_bars(SYMBOL, {"ranges": [(first, last)]}, self.root, expected,
+                                     hourly=hourly, hourly_gaps=gaps)
+        self.assertFalse(valid)
+        self.assertEqual(hourly[last][SYMBOL][HALF.open][4], 10)
+        self.assertEqual(gaps, {SYMBOL: [half[-1].timestamp.isoformat()]})
+
+    def test_live_subscription_quota_never_uses_yahoo(self):
+        with patch.object(quotes, "yahoo_candles") as yf, \
+                patch.object(self.client, "retain_subscriptions", side_effect=quota_error()):
+            with self.assertRaisesRegex(quotes.QuoteError, "^quota$"):
+                self.quotes.retain([SYMBOL])
+            yf.assert_not_called()
 
     def test_selected_only_with_held_pending_and_benchmark(self):
         path = self.root / "daily.csv"
