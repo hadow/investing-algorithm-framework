@@ -34,6 +34,10 @@
 
 ## 冻结的研究规则
 
+> 2026-12-26 美股增强版单向做多采用[动量对照 B 组](examples/algorithm_examples/strategies_showcase/32_asm_pro_us/docs/MOMENTUM.md)。`spread.entry_momentum="rsi65"` 时，入场评分两侧的 RSI 分项按 45～65 归一化，独立平滑后用 `entry_spread` 筛选和排名。持仓退出与撤销待买继续使用原始评分分差，原 RSI 区间 45～75。省略该参数或设为 `"original"` 可恢复 A。双向交易、港股和历史基线保持原口径。
+
+> 2026-12-23 用户确认美股增强版盘前母池扩大至 800 只，保留原有 300 只。每日在通过原价格、成交额与完整日线要求的普通股中，按流动性、近五日持续放量和价格趋势稳定性综合排名选前 250 只，合格不足时不补足。三项等权百分位、同分规则和数据来源见[盘前股票池说明](examples/algorithm_examples/strategies_showcase/32_asm_pro_us/README.md#阶段-05--盘前股票池与同批排名)。SPY、QQQ 及池外持仓另行监控。盘中交易规则不变，下文旧池规模和单一成交额排序保留作历史基准。
+
 > 2026-12-16 增强版默认启用 [分差模式](examples/algorithm_examples/strategies_showcase/32_asm_pro_us/README.md#增强版分差模式)。每根已闭合 15 分钟线独立判断。多头分减空头分严格大于 12 且净 RR ≥ 1.3 时满足入场技术条件。分差严格低于 −4 时撤销待买或退出多仓，取消 48 分绝对退出门槛。候选依次按分差、净 RR、上一已闭合的 4 小时 Supertrend 是否看多、RVOL 降序排列，代码升序打破平局。保留数据时序、冷却、资金限制、报价复核及保护性退出。
 
 > 两阶段简化版保留在 `configs/simple.json`。多头评分 ≥ 50 且 15 分钟 RSI(14) > 50 时，当根净 RR 达标即可入选。否则当日最多再等 3 根，逐根复核 RSI 与净 RR。旧两阶段配置缺省模式为 `pullback`，沿用上穿或加速、Supertrend 看多及后续回踩确认。原版与预登记 R1 规则保留。

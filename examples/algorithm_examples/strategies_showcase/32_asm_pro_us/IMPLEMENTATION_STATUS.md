@@ -1,6 +1,206 @@
 # ASM Pro 美股策略实施进度
 
-更新于 2026-12-22。阶段 09 已完成。原阶段验收缺口见[中文验收报告](docs/ACCEPTANCE_REPORT.md)。
+更新于 2026-12-27。阶段 09 已完成。原阶段验收缺口见[中文验收报告](docs/ACCEPTANCE_REPORT.md)。
+
+## 2026-12-27 波动率自适应隔夜风险管理
+
+- **代码完成**。新增 `studies/spread/{overnight_factors,overnight_risk,overnight_metrics}.py`、`tests/test_asm_pro_us_overnight_risk.py` 和[五组隔夜风险报告](docs/OVERNIGHT_RISK.md)。更新 `engine/{execution,overnight}.py`、`studies/spread/{directions,spread_study}.py`、README 和本文件。正式固定限仓保持原行为，研究账户只在正常退出后缩小整股目标。增加独立双日窗口及原入场编号归因，禁止跨断流、未来日线、迟到评分和同标的再入场替代原仓收益。
+- **历史对照完成**。运行 `cli.py spread-study --overnight-risk --frozen-momentum --start 2026-12-14 --end 2026-12-24 --workers 8`，另从 14～22 日、23～24 日分别空仓重放。9 日 206 个有效批次、5 组、3 档滑点。使用 3,432 份有效盘前日线分片，累计复现 15 个分段基准账户。额外核对全区间 135 个连续段及双日账户、1,206 条隔夜归因、1,915 个减仓目标，未发现股数、限额或权益差异。
+- **选型完成**。正式配置 `9eb020e4` 不变。5 bp 下固定、ATR、跳空、趋势浮盈、相关性组净收益分别为 1,869.53、2,139.17、2,014.45、1,960.97、2,063.53 美元。ATR 组不利跳空少损失 484.64 美元，强趋势收益保留 78.53%。四组去掉最佳完整隔夜窗口后合计净差均为负，全部未达到稳定性条件。
+- **离线验收通过**。修复池外持仓原生时间与冻结池字符串时间格式差异、异常日线提前返回掩盖未来行的问题。相关四文件复测 78 项通过。补充命令行和稳定性边界测试后，项目虚拟环境运行 `-B -X utf8 -m pytest -q -p no:cacheprovider --tb=short`，52 个 `tests/test_asm_pro*.py` 共 775 项、161 个子测试通过，0 失败，两条既有依赖弃用警告。
+- **限制和下一步**。7 个可衔接的双日窗口仅 4 个批次完整。10 bp 下各组 12 月 24 日 CB.US 均缺少有效行情，跳空缺一条、期末估值过期，仅作压力观察。前七日排除该缺口后，四个实验组在 10 bp 下仍均落后。未验证新增交易日、订单排队和市场冲击，未访问券商或执行任何交易。建议冻结历史跳空与相关性两组在新交易日继续对照。
+
+## 2026-12-27 ER 周期、权重和样本外复核入口
+
+- **代码完成**。新增 `studies/spread/er_rank.py`、`tests/test_asm_pro_us_er_rank.py`、[ER 排名研究报告](docs/ER_RANK.md)。更新 `studies/spread/{trend_rank,spread_study,directions,holding_data,execution_study}.py`、README 与本文件。复用正式 RSI65 资格、原分差退出、资金、成交及机会归因。只在同批可买集合比较五种周期与三档权重。15 分钟短窗按实际可见的闭合收盘逐根计算，5 分钟 ER12 要求连续 65 个有效分钟。
+- **历史对照完成**。运行 `cli.py spread-study --er-rank --frozen-momentum --start 2026-12-14 --end 2026-12-24 --workers 8`，另分别从 14～22 日和 23～24 日空仓起算。9 日 206 批、481 条正式候选、16 组、三档滑点。三个区间分别对齐原策略 15 个、上轮 ER8 等权 15 个分段滑点账户。早盘 224 条，自适应覆盖 132 条，ER8 为零。自适应等权组的早盘开仓三档平均净差 −23.40 美元。
+- **正式选型**。15 组均未通过既定稳定性筛选，保留正式分差与净 RR 各半及 `9eb020e4` 配置。ER8 的 10% 与 20% 权重开仓一致，三档平均净额 2,032.04 美元，A 为 1,698.35 美元。剔除最佳完整独立日后 ER8 两组平均净差均为 −78.54 美元。冻结 ER8 10% 作探索性观察，自适应 1/3 作早盘覆盖对照。
+- **离线验收通过**。运行项目虚拟环境 `-B -X utf8 -m pytest -q -p no:cacheprovider --tb=short`。首轮相关五文件 59 项通过，补充样本外和乱序测试后全部 51 个 ASM 文件共 752 项、161 个子测试通过，0 失败，两条既有依赖弃用警告。覆盖周期边界、缺口重置、迟到与修订、正式候选分母、权重排序、禁止跨样本和未验证上线。
+- **样本外待验证**。实际运行 `cli.py spread-study --er-oos --start 2026-12-28 --end 2027-01-04 --workers 8`。截至 12 月 27 日，12 月 28～31 日和 1 月 4 日尚未发生，入口在归档检查时停止，未产生样本外收益。待新增盘前名单、决策与分钟数据齐备后复核。未验证盘口容量或冲击成本，未联网或执行券商操作。
+
+## 2026-12-27 正式候选的方向性 DMI、趋势加速度与 ER 排名对照
+
+- **代码完成**。新增 `studies/spread/{rank_inputs,trend_rank}.py`、`tests/test_asm_pro_us_trend_rank.py` 和[候选排名报告](docs/TREND_RANK.md)。更新 `studies/entry/timing_study.py`、`studies/spread/{spread_study,holding_data,trend_scores,trend_study}.py`、README 和本文件。各组仅对账户筛选后的同批可买股票换序。原始资格、RSI65、净 RR、资金与退出逻辑不变。
+- **历史回放完成**。实际运行 `cli.py spread-study --trend-rank --frozen-momentum --start 2026-12-14 --end 2026-12-24 --workers 8 --build-only`，去掉 `--build-only` 后运行全区间、14～16 日、14～22 日及 23～24 日。逐条复核 603 个个股信号的因子输入，9 日 206 个有效发布批次，四组实际进入排名前的信号均为 481 条。全区间与前七日、末两日共 15 个基准账户复现，另有前三日流程检查。每组独立维护账本，强趋势标签只在当日封账后生成。
+- **正式选型**。保留现行质量排名与 `9eb020e4` 配置。ER 三档平均净收益 2,028.36 美元，较 A 增加 330.01 美元，平均最差段回撤降低 0.1641 个百分点。零额外滑点下强趋势捕获 12/23，A 为 13/23。完整独立日去最佳日后平均净差 −76.00 美元，末两日空仓起算平均落后 6.38 美元。三个替代方案均未通过既定稳定性筛选，未改正式交易模块。
+- **离线验收通过**。项目虚拟环境运行 `-B -X utf8 -m pytest -q -p no:cacheprovider --tb=short`。候选排名、趋势评分、动量和执行四文件共 49 项通过。50 个 `tests/test_asm_pro*.py` 共 739 项、161 个子测试通过，0 失败，两条既有依赖弃用警告。覆盖缺线回退、同分排序、批次时钟、禁止使用决策前报价、双指数暂停、原始退出、预算被拒子集及周期净额核对。
+- **未验证及下一步**。只有 107 个完整首次机会、23 个强趋势，ER 和加速度仅 198/481 条可计算。缺少独立样本外、真实盘口容量与成交冲击验证，未执行任何券商交易。建议锁定同一公式与权重，用新增交易日继续核对 ER 的持仓路径依赖和资金挤出成本。
+
+## 2026-12-26 趋势评分 A～G 对照与正式选型
+
+- **代码完成**。新增 `studies/spread/trend_scores.py`、`studies/spread/trend_study.py`、`tests/test_asm_pro_us_trend_score.py` 和[趋势评分研究报告](docs/TREND_SCORE.md)。更新 `studies/entry/timing_study.py`、`studies/spread/{direction_data,spread_study,momentum,execution_study}.py`、README 和本文件。七组独立计算 RSI65 入场分差并共享既有回放逻辑，各自独立记账。新增同批信号、强趋势、成交位置与稳定性统计。
+- **历史行情验证完成**。实际运行 `cli.py spread-study --trend-score --start 2026-12-14 --end 2026-12-24 --workers 8 --build-only`，去掉 `--build-only` 后运行全区间、14～22 日及 23～24 日三个区间。9 日 211 个发布批次，剔除 5 个过期批次，16 日断流后切段。28,878 条全池记录逐行复现上一轮的 RSI65、原始退出分数和保护价，三个区间合计核对 15 个分段滑点基准账户。强趋势和后续价格仅在当日封账后生成。
+- **正式选型**。保留现行 A 组和 `9eb020e4` 配置。A 的 0、5、10 bp 净额分别为 2,514.14、1,869.53、711.39 美元，最差段回撤分别为 0.755%、0.936%、1.392%。C 仅 5 bp 领先，三档平均少 65.73 美元。G 首批识别强趋势从 22/28 提高至 25/28，零额外滑点下新增 48 笔合计亏损 286.53 美元。B～G 均未通过稳定性筛选，未改动正式评分、RSI65、退出和资金配置。
+- **离线验收通过**。首轮趋势、动量、执行和分批四文件 52 项通过，补充三项覆盖后运行项目虚拟环境 `-B -X utf8 -m pytest -q -p no:cacheprovider --tb=short`，49 个 `tests/test_asm_pro*.py` 共 731 项、161 个子测试通过，0 失败，2 条既有依赖弃用警告。检查分差严格边界、跨日缺线、已发布时钟、双指数暂停、决策后成交、原始退出一致性、缺失标签和剔除最佳贡献后的稳定性。
+- **未验证项与下一步**。子区间复用同一批交易日，独立样本外、真实卖一可成交量和冲击成本待验证。181 个首次机会中 120 个具备完整窗口，仅 28 个符合强趋势定义。全程离线，未执行券商操作。下一步建议固定 A 组准入，在新增交易日仅对同批候选排序做独立对照。
+
+## 2026-12-26 RSI65 分批入场对照与正式选型
+
+- **实现完成**。新增 `studies/spread/split_entry.py`、`tests/test_asm_pro_us_split_entry.py` 和[研究报告](docs/SPLIT_ENTRY.md)。更新 `studies/spread/spread_study.py`、`studies/spread/execution_study.py`、README 和本文件。沿用冻结输入、共享账本和同一订单的部分成交，先处理退出保护，再复核余量。趋势标签在当日各账户封账后计算。
+- **历史验证完成**。运行 `cli.py spread-study --split-entry --frozen-momentum --start 2026-12-14 --end 2026-12-24 --workers 6` 并单独从 23 日起算。9 日 206 批、五组、三档额外滑点，另有逐日空仓重置。首次末两日核验发现全额订单因现金和滑点少成交的余股被误归入主动分批。限定首笔比例小于 100% 才管理第二批，补测后重跑两区间，立即组共 9 个账户均复现原 RSI65 基准。
+- **正式选型**。保留原立即入场，未修改正式配置、评分、仓位预算和退出。三档平均净额 1,698.35 美元，分批组最高为 70/30 的 1,481.28 美元。零额外滑点下 70/30 相对首价含费成本由 3.00 降到 0.90 bp，但只保留 86.37% 的强趋势净额，最大回撤从 0.755% 升至 0.825%。10 bp 下 50/50 领先，三档独立日累计净差均为负。
+- **验收通过**。项目虚拟环境运行 `-B -X utf8 -m pytest -q -p no:cacheprovider --tb=short`，分批、入场执行、动量和持仓四个文件 63 项通过。全部 48 个 `tests/test_asm_pro*.py` 共 716 项、161 个子测试通过，0 失败，2 条既有依赖弃用警告。覆盖累计股数和预算、突破后报价、限价滑点、止盈止损优先、撤余量、缺失修订和强趋势同批归因。
+- **未验证项**。零额外滑点仅 15 笔符合强趋势定义，VWAP 组有 52 笔缺完整 VWAP。次批真实卖一、排队及冲击成本未验证。未联网或执行任何券商操作。下一步以新增连续盘口和独立交易日复核高滑点时 70/30 的适用性。
+
+## 2026-12-26 RSI65 入场执行研究
+
+- **代码完成**。新增 `studies/spread/execution_study.py`、`tests/test_asm_pro_us_execution_study.py`、[入场执行报告](docs/ENTRY_EXECUTION.md)，更新 `studies/spread/spread_study.py`、README 和本文件。四组共用原入场信号、退出、资金和风险复核，仅变更等待与报价选择。未改正式策略与配置，未联网或下单。
+- **历史对照完成**。运行 `cli.py spread-study --execution --frozen-momentum --start 2026-12-14 --end 2026-12-24 --workers 6`，另从 23 日空仓起算。冻结输入核对 9 日 206 个批次，立即组两段三档及末两日重置共 9 个账户的成交、日记录、净额、回撤、利用率与费用均复现 B 组。零额外滑点下立即、限价、5 分钟确认、VWAP 四组净收益分别为 2,514.14、877.03、714.75、2,277.85 美元，最差段回撤分别为 0.755%、1.429%、0.925%、0.947%。立即组三档收益均居首。限价与 5 分钟确认的错过净额为 2,479.81 和 2,114.52 美元。
+- **离线验收通过**。虚拟环境运行 `-B -X utf8 -m pytest -q -p no:cacheprovider --tb=short`，动量、执行、持仓、入场报价四文件 59 项通过。全部 47 个 `tests/test_asm_pro*.py` 共 702 项和 161 个子测试通过，0 失败，2 条既有依赖弃用警告。覆盖决策后首价、含滑点限价、5 分钟确认后再取价、缺失与修订、超时撤销、风险预留、原分差退出和冻结账户核对。
+- **未验证项**。四日已采集的真实卖一匹配 60/102 次立即开仓，显示量覆盖其中 44 次。VWAP 组 62/132 次资金预留缺少完整 VWAP。末两日空仓重置后 VWAP 在 5 和 10 bp 下领先，仍需独立样本验证。未验证真实成交、排队、冲击和分钟缺口内的保护。下一步在新增交易日核对连续盘口及可成交量，评估分批择价。
+
+## 2026-12-26 入场动量 A～F 对照与正式切换
+
+- **代码完成**。新增 `strategy/entry_momentum.py`、`studies/spread/momentum.py`、`docs/MOMENTUM.md` 和 `tests/test_asm_pro_us_momentum.py`。更新 `studies/entry/timing_study.py`、`studies/spread/{direction_data,holding_data,spread_study}.py` 的全池快照和研究入口。正式变更涉及 `configs/enhanced.json`、`config.py`、`strategy/{enhanced,signals,intraday_rank,scan}.py`、`analysis/score.py`、`broker/{data,recovery}.py`、README 和根目录开发说明。同步更新自检、持仓和波动率冻结配置测试。原退出执行器与仓位预算不变。
+- **历史行情验证**。执行 `cli.py spread-study --momentum --start 2026-12-14 --end 2026-12-24 --workers 6`，另复核 14～16、14～22 和 23～24 日。9 日共 206 个可回放批次、28,961 条可见记录，16 日断流后另起账户，23 日排除五批迟发决策。A 组与前次质量仓位研究的两段、三档滑点、四项指标共 24 个值一致。详见[六组结果和复现步骤](docs/MOMENTUM.md)。
+- **正式方案**。按 0、5、10 bp 三档等权净收益选择 B，均值 1,698.35 美元，A 为 1,422.62 美元。末两日单独空仓起算，B 三档净额均较高且回撤均较低。正式只做多启用 `spread.entry_momentum="rsi65"`，新绑定 `9eb020e4`。入场与排名使用独立的入场分差，退出继续按原多空分差。12 月 24 日八股实测归档逐条核对 99 条评分与 31 次入选，正式入场分差与 B、原始分差与 A 一致。原配置 `c41d9530` 可通过 `"original"` 恢复，切换仅在新交易日准备快照后生效。
+- **离线验收通过**。正式接入前全套 685 项通过。接入后首次回归 11 项失败，涉及旧配置哈希、冻结研究样本和自检预期，已修正旧版参数还原并保留原哈希断言。项目虚拟环境运行 `-B -X utf8 -m pytest -q -p no:cacheprovider --tb=short`，动量、分差研究、持仓及质量仓位四文件共 57 项通过。最终全部 46 个 `tests/test_asm_pro*.py` 共 688 项和 161 个子测试通过，0 失败，2 条既有依赖弃用警告。
+- **未验证项**。B 在全样本 10 bp 下比 A 少赚 69.12 美元，最差段回撤从 1.092% 增至 1.392%，短线入场表现和独立日结果未改善。九日研究为本地分钟代理，正式入口仅抽查八股，未联网、未提交或撤销任何券商订单。下一步使用新增独立交易日及决策后的真实报价复核 B 和 A 的买价、成交成本、隔夜风险与贡献集中度。
+
+## 2026-12-26 五维候选质量与仓位研究
+
+- **代码完成**。新增 `studies/spread/quality_sizing.py` 和 `tests/test_asm_pro_us_quality_sizing.py`，更新 `studies/spread/spread_study.py`、README 和[研究说明](docs/DYNAMIC_ALLOCATION.md)。分差、净 RR、价格位置、趋势持续性和成交量等权。先冻结技术候选分数，再进行账户过滤、share15 比例预留和报价复核。未修改正式策略或配置，未连接券商。
+- **历史对照完成**。运行 `cli.py spread-study --quality-sizing --start 2026-12-14 --end 2026-12-24 --workers 6` 和单独从 23 日起算的复核。九日分两段、六组、三档滑点及独立日重置，原策略与 share15 共 48 个基准值和上轮一致。480 个候选事件中可测 30、60 分钟收益的分别有 437、399 个。同批 S 减 C 为 +1.42、+10.59 bp。17–24 日连续段零额外滑点下，分级、连续、统一 10% 和 share15 净收益分别为 1,638.93、1,686.25、1,971.39、2,910.22 美元。分级及连续加权均未改善组合收益和回撤。
+- **离线验收通过**。项目虚拟环境运行 `-B -X utf8 -m pytest -q -p no:cacheprovider --tb=short`。质量仓位、批量分配、仓位及排名四个文件共 44 项和 2 个子测试通过。全部 45 个 `tests/test_asm_pro*.py` 共 676 项及 161 个子测试通过，0 失败，2 条既有弃用警告。
+- **未验证项**。相邻信号窗口重叠，部分分钟与开盘报价缺失，历史成交代理不能验证真实可成交数量或冲击成本。继续使用新增交易日检验 S 级大额亏损、持仓时长与隔夜风险，暂不按相对等级提高资金权重。
+
+## 2026-12-26 动态现金储备与分时资金释放
+
+- **研究代码完成**。新增 `studies/spread/cash_reserve.py` 与 `tests/test_asm_pro_us_cash_reserve.py`，更新 `studies/spread/spread_study.py`、README 和[动态仓位说明](docs/DYNAMIC_ALLOCATION.md)。复用 share15、历史决策及退出逻辑，研究账本只收紧新开仓现金，按开仓编号及原始信号时间核对机会成本。未修改正式配置、交易入口或持仓，未连接券商。
+- **历史回放完成**。执行 `cli.py spread-study --cash-reserve --start 2026-12-14 --end 2026-12-24 --workers 6` 及起日改为 23 日的独立复核。九个交易日、七组账户、三档滑点，16 日断流后分段，23 日排除五个过期批次。原策略和 share15 两段四项指标共 48 个值与前一轮一致。零额外滑点下，17–24 日 share15 净收益 2,910.22 美元，动态与分时组合 2,692.30 美元。所有储备组均未通过跨段收益、回撤和完整独立日检查。
+- **验收通过**。虚拟环境执行 `-B -X utf8 -m pytest -q -p no:cacheprovider --tb=short`。现金储备、批量分配、持仓和仓位研究 55 项通过。全部 44 个 `tests/test_asm_pro*.py` 文件共 664 项、161 个子测试通过，0 失败，2 条既有弃用警告。已按成交费降低净值后对应的风险额度修正测试预期。
+- **结论和缺口**。保留正式默认值。现有分钟代理未验证真实可成交数量、开盘跳空缺口及冲击成本。下一步使用未参与研究的交易日和决策后盘口继续核对原策略与 share15，优先复查资金不足时的边际交易贡献。
+
+## 2026-12-26 美股同批资金分配与小仓归因
+
+- **代码完成**。新增 `engine/allocation.py`、`studies/spread/allocation.py`、`tests/test_asm_pro_us_batch_allocation.py`。更新 `config.py`、`engine/{ledger,backtest}.py`、`broker/{paper,orders,recovery}.py`、`studies/entry/entry_execution.py`、`studies/spread/{spread_study,long_risk,short_regimes}.py`、`studies/sizing/sizing_study.py`、README 和[分配说明](docs/DYNAMIC_ALLOCATION.md)。可选 `risk.allocation` 支持按排名预留或在现金与在险额度中同比缩量、最低规模、首笔报价复核及跨日原配置校验。未修改 enhanced.json 或已有仓位，本轮未访问券商交易接口。
+- **模拟账本核对**。12 月 21–24 日 74 个意图中有 23 个小额计划，20 个受现金约束，3 个受风险约束。65 笔实际开仓中有 19 笔不足 2,000 美元，7 笔盈利，含费用及期末盯市合计 −78.04 美元，所有余股核对一致。历史买入意图、成交、独立回放分别统计。
+- **离线验收通过**。项目虚拟环境运行 `cli.py spread-study --allocation --start 2026-12-14 --end 2026-12-24 --workers 6`，另以 `--start 2026-12-23 --end 2026-12-24 --workers 5` 复核两日。最终代码复跑六组与三档滑点。运行 `-B -X utf8 -m pytest -q -p no:cacheprovider --tb=short` 加全部 43 个 `tests/test_asm_pro*.py`，655 项和 161 个子测试通过，0 失败，2 条既有弃用警告。已修正空配置字段改变旧序列化结果的问题。
+- **尚未切换默认策略**。17–24 日连续段 share15 在零额外滑点下小仓从 15 笔降至 0，净收益提升约 388 美元。但 10 bp 下落后，完整独立日合计也未胜出。后续用新交易日只读比较实际可用报价、覆盖率、组合净收益和回撤，核实隔夜缺失行情的影响。
+
+## 2026-12-26 独立订单流采集与离线验证
+
+- **代码完成**。新增 `analysis/order_flow/{__init__,feed,metrics,cli}.py` 和 `tests/test_asm_pro_us_order_flow.py`，更新 `cli.py`、[运行说明](README.md#独立订单流分析)和本记录。通过原有 `Quotes(live=True)` 获取独立的行情连接，仅订阅逐笔、盘口与正盘分钟线。保留接收时间和逐笔成交时间，分别累计价格方向与盘口辅助 CVD，输出不平衡率、1/5/15 分钟背离及质量标记。未改动正式策略、参数、交易路由或持仓，未发出任何券商交易请求。
+- **离线验收通过**。项目虚拟环境执行 `-B -X utf8 -m pytest -q -p no:cacheprovider --tb=short tests/test_asm_pro_us_order_flow.py`，新增 15 项通过。相同选项逐个传入 `tests/test_asm_pro*.py` 匹配的全部 42 个文件，640 项及 161 个子测试通过，0 失败，2 条既有 anyio 和 SQLAlchemy 弃用警告。合成行情验证成交前盘口、同秒隔离、迟到与修订、相同成交保留、队列溢出、量差、半日市、跨日重置、背离、逐笔导出和只读边界。
+- **真实数据部分验证**。运行 `cli.py order-flow collect --symbols AAPL.US --sample-count 1000 --seconds 8`，归档位于本目录 `resources/order-flow/20261226T031124.168495Z/`。用 `cli.py order-flow replay --input <归档目录>/events.jsonl` 复核，`matches_capture=true`。1,000 笔均为 12 月 24 日盘后成交，合计 22,525 股，Up 4,491 股、Down 1,851 股、Neutral 16,183 股。独立按原始记录分组复算得到价格方向差 +2,640 股。样本与实时推送完全隔离。休市订阅只收到 1 次空盘口，正盘成交和核量分钟均为 0。
+- **待验证**。本机 SDK 未暴露逐笔唯一编号和盘口交易所时间，无法仅凭本次订阅确认流完整性或主动买卖方向。下一步在正盘从少量美股开始，按标的检查盘口覆盖率、确认分钟量差、迟到、长时队列压力、断流及实时归档回放一致性。背离的预测价值及对组合的影响尚未研究，暂不接入策略。
+
+## 2026-12-26 九日持仓对照与正式波段尾仓
+
+- **历史回放完成**。通过项目虚拟环境执行 `cli.py spread-study --holding --start 2026-12-14 --end 2026-12-24 --workers 6`，另复跑截至 22 日、14–16 日及 24 日独立段。纳入全部九个具有 ASM 冻结池与盘中决策的交易日。16 日提前断流后重新起算，23 日剔除五个过期批次但保留尾盘至半日市的交接。新增 `studies/spread/holding_metrics.py`，更新同目录的 `direction_data.py`、`directions.py`、`holding.py`、`holding_data.py` 和 `spread_report.py`。封账后独立统计跳空、正负价差、完整周期盈亏比和晚退出配对损益，详见[五组研究](docs/HOLDING.md)。
+- **正式代码完成**。更新 `config.py`、`engine/{ledger,overnight}.py`、`strategy/enhanced.py`、`broker/{data,recovery}.py`、README 和 `tests/test_asm_pro_us_holding.py`。E 以 `spread.overnight_limits.trail=runner` 接入美股回测与长桥模拟路径。按实际成交均价重算 1R、2R，仅两批足额成交后切换小时保护。保留原持仓目标、入场复核及风控。17–24 日三档滑点相对 A 多赚 14.35、315.64、300.82 美元，但零滑点回撤扩大，且去掉尾日后落后。未通过默认切换条件，默认保持 A，未改变已有账户配置绑定。
+- **离线验收通过**。合并前后用同一批输入复跑，九日完整报告文件内容一致。持仓、方向和隔夜专项 57 通过。项目虚拟环境 `python -B -X utf8 -m pytest -q -p no:cacheprovider --tb=short` 传入全部 41 个 `tests/test_asm_pro*.py` 文件，625 通过、161 个子测试通过、0 失败，仅两条既有依赖警告。未连接券商，未发单或撤单。
+- **未验证项**。14 日历史指数缺少原推送时钟。24 日缺正式收盘价，D 有一笔跳空无法核实，10 bp 下四组的 CB 估值过期。下一步使用未参与本次选择的完整交易日、池外持仓行情和实际盘口，复核尾仓收益、回撤与成本稳定性。
+
+## 2026-12-24 美股持仓管理对照与小时保护
+
+- **代码完成**。新增 `studies/spread/holding.py`、`holding_data.py`、`tests/test_asm_pro_us_holding.py` 及[持仓研究报告](docs/HOLDING.md)。更新 `studies/spread/{spread_study,direction_data,directions}.py`、`config.py`、`configs/enhanced.json`、`engine/{overnight,execution}.py`、`strategy/enhanced.py`、`broker/{data,recovery}.py` 和 README。正式回测与长桥模拟路径支持 `spread.overnight_limits.trail=hourly`。默认 `signal` 保持原 15 分钟逻辑与账本哈希，未切换运行模式。
+- **历史数据回放完成**。执行 `Invoke-AsmPro spread-study --holding --start 2026-12-15 --end 2026-12-23 --workers 6` 对应的项目虚拟环境 CLI，另以 22 日为结束日期复核。16 日断流后重新起算。17–22 日小时保护相对现行组，0、5、10 bp 净收益差依次为 +126.74、+257.13、−245.10 美元。高滑点下回撤扩大，增益集中，未通过默认切换检查。23 日补充池外 CB、COST，排除 5 批迟发交易和 13 条发布时不可见的重算行。后验价格与模拟成交回报分开核对，不参与决策。
+- **离线验收通过**。首轮回归 612 通过、3 失败，默认字段序列化导致配置兼容性测试失败。修复后在项目虚拟环境执行 `python -B -X utf8 -m pytest -q -p no:cacheprovider --tb=short` 并传入全部 41 个 `tests/test_asm_pro*.py`，616 通过，161 个子测试通过，0 失败，仅两条既有弃用警告。覆盖整小时边界、同日和跨日绑定、分差退出、跳空保护、已知修订、半日市及回测与模拟行情流一致性。
+- **待验证**。22 日缺首分钟，23 日盘中缺线和迟发明显，单列压力观察。研究采用分钟成交代理，未取得独立样本外结论。未联网、未接管账户、未下单或撤单。下一步用新增完整交易日及实际决策后报价复核滑点和个股贡献。
+
+## 2026-12-23 盘前单股历史缺失与顺序递补
+
+- **当日只读行情验证通过**。实际执行 `cli.py broker prepare`，耗时 7 分 53 秒，复用 800 份日线和 972 个原有 15 分钟分片。跳过 VYLR.US 后完成剩余标的，按第 251 名递补 CMCSA.US。当天 `selection.json` 已原子写入，日线合格 660 只，扣除缺数后 659 只，入选 250 只，共监控 254 只。共修复 287 根 15 分钟线，仍缺 2,404 根（包含仅有小时预热的旧区间），小时线缺口为 0。涉及 yfinance 11 只，含缓存。
+- **本地复核与待验证项**。按 D−1 截止时点从磁盘重算排名、核对冻结池与候补顺序，并逐股加载 254 份行情核对完整交易窗口。SPY、QQQ 各 219 根 4 小时线，待接管标的最少 219 根，CMCSA.US 有 218 根。VMRK.US 有部分历史，仅 178 根，保留监控，按现有规则未达 200 根前禁止新开仓。未运行账户核验、订阅或交易，未发单、撤单。下一步执行当日只读 `broker verify`。
+
+- **问题与修复**。VYLR.US 有完整日线，盘前排名第 211。长桥对 2026-07-20 至 2026-08-28 的首个 15 分钟分片返回空历史，原流程在写入快照前中止。更新 `strategy/universe.py`、`broker/{data,history,progress,signals}.py` 和 README。保留 D−1 所有合格股的原始排名。普通候选的明确缺数单独记录，递补股也须完成预热校验。日线不足不参与评分，分钟补洞无数据时保留缺口。只在原有 301607 路径使用 yfinance。
+- **保护范围**。基准、待接管持仓和未终结委托的必要历史缺失，以及鉴权、网络、限流、未知服务错误或全部候选不可用，仍会阻止发布。已有同日账本禁止更换冻结标的。未调整母池、质量因子、交易参数、资金或退出规则。
+- **离线验收通过**。新增 `tests/test_asm_pro_us_prepare.py`，更新 `tests/test_asm_pro_us_universe.py`。项目虚拟环境执行 `python -B -X utf8 -m pytest -q -p no:cacheprovider --tb=short` 并传入全部 40 个 `tests/test_asm_pro*.py` 文件，**602 通过，161 个子测试通过，0 失败**。仅有 anyio 和 SQLAlchemy 两条既有弃用警告。覆盖连续缺失、顺延、候补用尽、关键标的、分钟补缺、空缓存、旧快照保护及重复预热检查。
+
+## 2026-12-23 美股 800 只母池与盘前质量前 250
+
+- **离线验收通过**。在项目虚拟环境用 `python -B -X utf8 -m pytest -q -p no:cacheprovider --tb=short` 逐项传入 `tests/test_asm_pro*.py` 对应的 39 个文件。修复旧测试基线后最终 **589 通过，161 个子测试通过，0 失败**，仅有 anyio 和 SQLAlchemy 两条既有弃用警告。覆盖 800 选 250、双指数另计、只预热入选及需监控标的、持续放量与单日异常区分、评分并列、缺数、迟到修订、未来日线隔离、快照往返及跨日兼容。`git diff --check` 通过。
+
+- **代码完成**。更新 `universe_candidates.csv`、`configs/enhanced.json`、`config.py`、`doctor.py`、`strategy/universe.py`、`broker/{data,signals,recovery}.py`、`studies/entry/{entry_quotes,timing_study}.py`、`studies/spread/direction_data.py`、选股与旧版本回归用例、README 及根目录开发说明。正式参数哈希为 `c41d95309b8fd94fcf1f4221d3ad0638a41b2ac8bf593f16108319682bf9ee4b`。未改动盘中入场、资金、退出或港股规则。
+- **母池来源**。相对 `7b511ab8` 的 300 股名单新增 500 行，原行全部保留，800 个代码唯一，覆盖 11 个行业。2026-12-21 的 IVV 增量 201 只，IJH 增量 299 只，原始 CSV 的 SHA-256 分别为 `371e81766d154fd56f865579416854d00c29290581820ea2ec5a3acb7ac75067`、`a9ed6a02d9f41db8c1e7b293351c2fd3c931dd15b6796196a4ade58ffaea26f7`。筛选与合并规则见 [README](README.md#阶段-05--盘前股票池与同批排名)。不对 12 月 21 日以前的历史回填新增名单。
+- **六日只读核验**。对 2026-12-15、16、17、18、21、22 的 `resources/longbridge-paper/<day>/Day` 及当日 `selection.json`，按原有 300 只成员和 D−1 截止时点调用 `freeze`。旧规则逐日精确重现原 150 只及顺序。两种排名都取 250 时，质量排序平均替换 23.83 只，保留原 150 只中的 146.17 只。先取每日横截面中位数，再对六天平均，成交额排序与质量排序的 20 日日均成交额分别为 7.63 亿、7.52 亿美元，放量比分别 1.093、1.134，趋势稳定性分别 −0.172、−0.146。
+- **收益尚无改善证据**。用下一份盘前归档中的前一日开收盘价事后评价 5 个可观察交易日，成交额组与质量组日内等权涨幅的均值约 +0.445% 与 +0.439%。12 月 15 日两组均缺 GM、HLT，分别按 248 只计算，其他四日各 250 只。此项仅衡量股票池的当日表现，不含择时、成本或实际资金分配。入池因子只使用 D−1 及以前的可见日线。
+- **兼容与下一步**。只读打开 12 月 18、21、22 日原模拟账本，核对前后文件字节相同。同日已有不同配置账本时禁止覆盖快照。未连接交易账户或提交委托。新增 500 股的历史日线、真实 800 股全量准备耗时、252 只及池外持仓订阅、数据供应商额度与完整策略收益仍待新交易日验证。下一步在没有旧账本的新交易日执行 `Invoke-AsmPro broker prepare`，复核 `qualified`、`selected`、`excluded` 和预热缺口。
+
+## 2026-12-23 港美股本地自选监控面板
+
+- **代码完成**。`cli.py dashboard` 通过 `analysis/dashboard.py` 在本机提供服务，`analysis/panel/` 包含 HTML、CSS 和 JavaScript。`analysis/watchlist.py` 允许面板保留最近 130 根评分，原命令默认仍保留 6 根。沿用评分、交易所时钟和反转判定，未调整交易逻辑、账户或参数。使用方法和两张实际缓存截图见 [README](README.md#本地自选股监控面板)。
+- **离线验收通过**。执行 `cli.py dashboard --help` 和 `python -B -X utf8 -m pytest -q -p no:cacheprovider --tb=short tests/test_asm_pro_us_dashboard.py tests/test_asm_pro_us_score.py tests/test_asm_pro_us_score_watch.py tests/test_asm_pro_us_watchlist.py tests/test_asm_pro_us_layout.py tests/test_asm_pro_us_dual_index.py tests/test_asm_pro_hk.py`，共 **94 通过，0 失败**，另有 anyio 与 SQLAlchemy 两条弃用警告。新增测试覆盖三榜独立名次、合成行情截止时刻、陈旧数据、事件去重、配置变化、换名单丢弃旧结果、更新失败保留快照、回环地址与接口校验。
+- **真实历史缓存已验证**。本机 Chrome 桌面与 390 像素窄屏核对 0981.HK、0700.HK、AAPL.US、MSFT.US、NVDA.US、TSLA.US。样本末根为香港 12 月 18 日和美东 12 月 21 日，均已过期，显示历史快照且不入榜。验证市场切换、图表读数、排序和会话名单编辑，另用合成事件验证页面弹出提醒、点击定位和去重。测试服务已停止。
+- **待验证**。未连接在线券商或发送任何订单。下一步在两个市场各自开市时运行 `Invoke-AsmPro dashboard --source longbridge --open`，核对与同一时点 `score --watch` 的一致性、到线延迟、实际数据源和操作系统桌面通知。
+
+## 2026-12-23 独立入场参数、资金优先级与隔夜风险
+
+- **研究完成**。新增 `studies/spread/entry_risk.py` 和[研究报告](docs/ENTRY_RISK.md)。运行 `Invoke-AsmPro spread-study --entry-risk --start 2026-12-15 --end 2026-12-22 --workers 7` 对应的 Python CLI，核验六日各 150 股的 148 个批次。15 组、3 档滑点，断流前后分段并逐日重置。结果在 `resources/direction-study/2026-12-15_2026-12-22_entry_risk.json`。
+- **验收和取舍**。12 月 17–22 日连续四天，要求零滑点净收益不低于原策略、回撤严格下降，5 和 10 bp 下两项均不劣。暂停加双重限仓的两种排序均通过。采用分差和净 RR 等权优先组，零滑点收益 +1,744.48 美元、最大回撤 0.738%，原策略 +1,563.51 美元、1.290%。保留原综合排名的通过组为 +1,821.13 美元、0.753%。等权排序单独使用未改善收益。
+- **正式接入**。美股 `configs/enhanced.json` 恢复分差 > 12、净 RR ≥ 1.3，保留双指数暂停，启用 `quality` 排名。收盘前 15 分钟停止新增多仓，单股和组合隔夜目标分别为 7.5% 和 50%。更新配置、扫描排名、账本执行、回测和模拟盘接管。新增 `engine/overnight.py`。港股保留原配置结构。离线 doctor 确认哈希 `57fdb345f244cea098d444fc888527a93c5e558b1aa90c2a5ad0ee477a99c62c`。须在无旧账本的新交易日重新准备快照。
+- **离线回归通过**。重新计算评分后，15 组连续段及独立日结果与接入前摘要一致。按正式配置、正式排序及执行器另行复核 2 段和 6 个独立日共 24 组成本情景，逐笔平仓、费用、净收益、回撤、持仓和资金利用率均一致。12 月 18、21、22 日旧账本只读核对通过，原文件未变。新增 `tests/test_asm_pro_us_entry_risk.py`，覆盖优先级、半日市、停开、缺价、止损优先、重启和部分减仓跨日。项目虚拟环境运行全部 ASM 及相关长桥基础设施测试，680 项和 158 个子测试通过，0 失败，2 个既有弃用警告。`git diff --check` 通过。
+- **风险和未验证项**。12 月 15–16 日截断段采用组亏损 126.57 美元，原策略盈利 215.41 美元。连续四天的收益优势集中在最后一天，期末仍有 8 只持仓。尚未验证样本外表现、实际盘口成交及未完成委托对尾盘敞口的影响。未启动券商进程或下单。下一步用新交易日配对核验两种排序与实际收盘仓位。
+
+## 2026-12-23 美股入场调整三组对照
+
+- **已完成**。新增 `studies/spread/entry_upgrade.py`、`tests/test_asm_pro_us_entry_upgrade.py` 和[对照报告](docs/ENTRY_UPGRADE.md)。复用 `studies/entry/timing_study.py`、`studies/spread/direction_data.py` 和 `directions.py`，通过 `spread_study.py` 传入旧门槛并隔离缓存。正式策略、参数、历史账本未改动。
+- **运行和复核**。执行 `Invoke-AsmPro spread-study --entry-upgrade --start 2026-12-15 --end 2026-12-22 --workers 7` 对应的 Python CLI，先用 `--build-only` 从原始归档按旧门槛重建。六日各 150 股，148 个批次的名单及评分与上轮快照一致。三组、三档滑点、两个连续段的回放与旧快照独立复算一致。原策略各段各成本下的收益、回撤、开仓、已平仓统计和资金利用率均复现上轮基线。明细见 `resources/direction-study/2026-12-15_2026-12-22_entry_upgrade.json`。
+- **结论**。12 月 16 日美东 15:15 断流，次日重置账户。12 月 17–22 日零额外滑点下，原策略、仅提高门槛、再加暂停的净收益分别为 +1,563.51、+41.93、−594.60 美元，最大回撤分别为 1.290%、1.680%、2.213%。胜率提升未抵消平均亏损增加。新门槛下暂停造成的 636.53 美元收益差来自跨日交易。
+- **验收**。项目虚拟环境运行 `-B -X utf8 -m pytest -q -p no:cacheprovider --tb=short`，覆盖入场调整、方向、长短风险、双指数、择时、报价、分差、排名和分配等 12 个测试文件，133 项及 11 个子测试通过，2 个既有弃用警告。`git diff --check` 通过。
+- **未验证**。未使用券商或下单。分钟代理无法复现实际成交，历史样本短且部分行情缺失。下一步用新增交易日复核暂停及隔夜集中度，分别评估门槛变化和隔夜风险。
+
+## 2026-12-23 美股增强版启用双指数暂停并提高入场门槛
+
+- **正式配置已更新**。[enhanced.json](configs/enhanced.json) 启用 `dual_index_pause`，多空分差须严格大于 16，扣费后净 RR 至少 1.5，成交前继续复核。平多阈值仍为 −4，做空和 SPY 4 小时趋势过滤仍关闭。离线 `Invoke-AsmPro doctor` 核对通过，当前哈希为 `0c981ca45f0a7dc2fe14dfa1931bf108b7a583b82b3c57418cbabedcf6351c8a`。
+- **时序和范围**。[市场过滤](strategy/market_filter.py) 与历史研究共用走弱定义。[增强版入场](strategy/enhanced.py) 只用信号开始前已闭合的上一根正盘 15 分钟线。SPY、QQQ 的收盘价各自严格低于该线开盘和当日开盘时，当批拒绝新增多仓，不等第二次确认。下一批重判，不补发、不消耗冷却，不改变原有退出。首批或缺失有效指数线时不推定双弱，保留原有 SPY 可见性和预热检查。
+- **运行路径**。股票池、扫描回测、盘前预热、长桥模拟批次、单股评分和自选监控均纳入双指数。QQQ 不占普通股名额。批次记录 `dual_index`，拒绝原因记录 `dual_index_pause`。旧快照须重新准备，同日旧账本不得改绑。用 `broker/recovery.py` 只读载入 12 月 18、21、22 日原账本，逐份比较字节均未变化。详见[配置和切换说明](README.md#双指数同步走弱暂停新增多仓)。
+- **离线验收通过**。用正式回放和模拟盘 `Signals.advance` 分别重放 12 月 15–22 日共 6 个交易日的 4,680 根 ETF 分钟线。两条路径与旧研究归档的 148 个可比批次逐批一致，各有 47 批暂停。新增 [双指数测试](../../../../tests/test_asm_pro_us_dual_index.py)，调整旧门槛、监控名单及排名样本，冻结研究继续用旧参数。项目虚拟环境执行 `-B -X utf8 -m pytest -q -p no:cacheprovider`，覆盖全部 ASM 美股、港股及长桥基础设施共 39 个文件。649 项及 158 个子测试通过，0 失败，2 个既有弃用警告。`git diff --check` 通过。
+- **未验证**。未连接券商、下单或重启运行进程。尚未核验线上双指数订阅、实际隔夜交接和新参数组合的盈亏回撤。原波动率样本外研究仍拒绝混入新配置。下一步使用新门槛对照有无暂停的结果，并在新增交易日复核。
+
+## 2026-12-23 市场环境与多头风险控制对照
+
+- **研究完成**。新增 `studies/spread/long_risk.py` 和 `tests/test_asm_pro_us_long_risk.py`，在同目录的研究入口 `spread_study.py` 接入 `--long-risk`，在 `directions.py` 补充实际持仓本金占用统计。比较缩小新仓、连续两批走弱暂停、同时走弱即暂停、先缩量再暂停，与只多、只空、原双向及上轮两个空头方案。见 [README](README.md#美股多空组合对照) 和[多头风险研究](docs/LONG_RISK.md)。
+- **本地历史回放已完成**。运行 `Invoke-AsmPro spread-study --long-risk --start 2026-12-15 --end 2026-12-22 --workers 7` 对应的 Python CLI。9 组、3 档滑点、2 段连续持仓及 6 个独立日。基准分片摘要与上轮相同，5 个沿用组共 30 项分段结果的净收益、最大回撤与平均总敞口全部复现。机器可读结果在 `resources/direction-study/2026-12-15_2026-12-22_long_risk.json`。
+- **结果**。双指数同时走弱即暂停新增多仓在后四天零额外滑点时净收益 +2,079.83 美元、最大回撤 1.033%、平均资金利用率 80.27%。前两日截断段比只做多少赚 357.82 美元，回撤也更大。没有跨两段和三档成本均同时改善的机制。正式策略和配置未调整。
+- **离线验收通过**。运行项目虚拟环境 `-B -X utf8 -m pytest -q -p no:cacheprovider`，覆盖新增多头风险、空头环境、方向、做空、分差、周期、报价、分配、排名、仓位和波动率 11 个文件，131 项及 2 个子测试通过，0 失败，2 类既有弃用警告。`git diff --check` 通过。
+- **未验证及下一步**。沿用上轮历史样本，未验证样本外稳定性、真实报价成交与期末 8 个持仓的最终退出。优先冻结同步走弱即暂停的方案，在新增交易日与只多基准继续配对验证。本轮未连接券商或提交任何订单。
+
+## 2026-12-23 市场环境与空头预算对照
+
+- **研究完成**。新增 `studies/spread/short_regimes.py`，调整同目录的 `directions.py`、`spread_study.py` 以复用方向回放。只对研究组的新开空仓应用 SPY、QQQ、同时走弱条件及 0.3%、0.6% 计划风险上限，另设首批时间对照。正式策略、配置和券商执行路径未改。见 [README](README.md#美股多空组合对照) 和[完整研究报告](docs/SHORT_REGIMES.md)。
+- **历史数据复核完成**。显式指定 32 号目录已有的 `.env` 后，使用只读 `fetch` 补齐 12 个基准分片共 4,680 根长桥分钟线。运行 `Invoke-AsmPro spread-study --short-regimes --start 2026-12-15 --end 2026-12-22 --workers 7` 对应的 Python CLI。17 组 × 3 档滑点，连续持仓分两段，另做独立日回放。与原方向报告核对 18 组基线，净收益和最大回撤全部一致。结果保存在本机 `resources/direction-study/2026-12-15_2026-12-22_short_regimes.json`。
+- **结论**。两段零额外滑点下均无同时保住只多净收益且降低回撤的方案。后四天 SPY 加 0.6% 预算比只多领先 207.35 美元，回撤增加约 0.023 个百分点，空头自身亏 70.61 美元。两只 ETF 同步走弱加 0.3% 预算在该段 5、10 bp 下同时改善，尚未跨时段复现。
+- **离线验收通过**。新增 `tests/test_asm_pro_us_short_regimes.py`。项目虚拟环境运行 `-B -X utf8 -m pytest -q -p no:cacheprovider`，覆盖空头环境、方向、做空、分差、周期、报价、分配、排名、仓位及波动率 10 个测试文件，120 项和 2 个子测试通过，0 失败，2 类既有弃用警告。`git diff --check` 通过。
+- **未验证与下一步**。基准历史没有当时的推送时间，使用前一根闭合 15 分钟线。未核验真实成交、借券费、券源及期末未平仓的最终收益。未下单或撤单。后续用新增交易日开展样本外配对验证。
+
+## 2026-12-23 美股只多、只空与双向组合研究
+
+- **代码完成**。在 `studies/spread/spread_study.py` 增加 `--directions`，新增 `studies/spread/{direction_data,directions}.py`。复用 `studies/entry/{timing_study,entry_execution}.py` 的历史预热、可见批次和分钟撮合，补齐空头保护价、回补和贡献核对。命令和口径见 [README](README.md#美股多空组合对照) 与[方向对照研究](docs/DIRECTION_STUDY.md)。
+- **本地历史数据已验证**。运行 `Invoke-AsmPro spread-study --directions --start 2026-12-15 --end 2026-12-22 --workers 7` 对应的 Python CLI，按每日 150 股重建 148 个批次和 21,566 条记录。前五天与旧研究的 17,848 条记录核对一致。16 日提前中断，连续回放分两段，另做独立日对照。两段在每边额外 0、5、10 bp 下双向净收益均低于只做多，独立日零滑点仅 2/6 天收益和回撤同时改善。保留 `allow_short=false`。报告位于本机 `resources/direction-study/2026-12-15_2026-12-22_comparison.json`。
+- **离线验收通过**。项目虚拟环境 `-B -X utf8 -m pytest -q -p no:cacheprovider` 运行 ASM 美股、港股和长桥相关回归，614 项和 158 个子测试通过，0 失败。补充缺失净 RR 及配对统计检查后，单独重跑 `tests/test_asm_pro_us_directions.py`，15 项通过，0 失败。两次均有两类既有弃用警告。`git diff --check` 通过。
+- **尚未验证**。历史分钟代理无法验证真实价差、深度、券源、借券费用和强制回补，未连接券商或下单。下一步按相同规则采集新增交易日双向买卖盘与可借数据，做样本外复核。
+
+## 2026-12-23 美股增强版可选做空
+
+- **代码完成，默认关闭**。[enhanced.json](configs/enhanced.json) 增加严格布尔开关 `allow_short`，省略或关闭时沿用旧哈希。打开后在美股分差模式按镜像规则执行，分差严格低于 −12、空头净 RR 至少 1.3 才可能开空，严格高于 +4 触发平空。阈值来自现有配置。多空共享 6 根意图冷却、资金、组合风险与日亏锁。禁止同批反手。港股和 original 保持原行为。切换及风险说明见 [README](README.md#美股做空开关)。
+- 变更涉及 `config.py`、`doctor.py`、`strategy/{signals,enhanced,space,scan,intraday_rank}.py` 和 `analysis/{score,watch,watchlist}.py`。多空按各自净空间、趋势和日内价格位置比较。单股、榜单和变化提示区分开空、平空与平多。
+- `engine/{ledger,execution,backtest,replay}.py`、`studies/history/{research,research_stats}.py` 处理有符号持仓、空头抵押、成本、分批回补、止损、拆股、股息负债、回放和历史统计。保留既有多头计划和检查点格式。`broker/{orders,paper,recovery}.py` 及框架 `infrastructure/order_executors/longbridge_order_executor.py` 接入仅模拟环境可用的显式开空与回补路径。按 Sell 预估数量限制开仓，持仓、方向、券源或报价不符合条件时拒绝提交。关闭开关后可在下一交易日继续保护并回补已核对的隔夜空头。
+- **离线验收通过**。更新 `tests/test_asm_pro_us.py`，新增 `tests/test_asm_pro_us_short.py` 共 23 项。运行项目虚拟环境 `-B -X utf8 -m pytest -q -p no:cacheprovider`，覆盖 ASM 美股、港股和长桥执行、历史与行情测试，最终 601 项、158 个子测试通过，0 失败，2 类既有弃用警告。已修复方向字段与仓位研究子类、旧计划输出和配置哈希的兼容问题。验证卖空额度异常、延迟报价、部分成交及撤单竞态、隔夜关闭开关后回补、批量与逐事件撮合一致、SQLite 重启不重单。执行 `cli.py doctor` 确认当前开关为 false。
+- **本地历史行情核验**。仅在内存中打开开关，对 AAPL、MSFT、NVDA、TSLA、AMD、AMZN、META、GOOGL 的 12 月 14–18 日缓存回放。6 个标的与时间组合通过空头技术检查，均满足支撑确认、同批 SPY、已闭合高周期、分差、净 RR 与价位顺序。美东 12 月 16 日 15:45 的 NVDA 单独截断重算与批量一致，分差 −15.789，净 RR 2.5768，收盘 123.34，止损 124.6090，目标 119.8053。此项未模拟持仓和重复意图冷却，不能视作 6 笔交易或收益证据。
+- **未验证**。本轮未连接用户券商账户、未发出任何真实或模拟委托。借券可得性、费率、召回和保证金未纳入历史回测，长桥模拟账户的真实权限、可卖空数量响应、负持仓及成交回报仅以替身测试。下一步在另行授权后先做只读账户及 Sell 额度核验，不自动启用交易。
+
+## 2026-12-22 自选股排行榜与趋势反转提醒
+
+- 代码完成。新增 `analysis/watchlist.py`、`configs/watchlist.example.txt` 和 `tests/test_asm_pro_us_watchlist.py`。更新 `analysis/__init__.py`、`analysis/history.py`、`analysis/score.py`、`analysis/watch.py`、`cli.py` 和 [README 使用说明](README.md#自选股排行榜与趋势反转提醒)。单股详情与自选股共享评分和提醒。自选股按市场独立调度，同一批次固定截止时间、复用基准并单独重查迟到标的。分差转正转负、分差越线、4 小时趋势反转和通过做多检查分别提示，榜外标的仍能提醒。未调整正式策略及交易参数。
+- 离线验收通过。项目虚拟环境执行 `-m pytest -q -p no:cacheprovider tests/test_asm_pro_us_score.py tests/test_asm_pro_us_score_watch.py tests/test_asm_pro_us_watchlist.py --tb=short`，单股与自选股共 54 项通过，含本轮新增 17 项。另运行美股、港股和长桥相关回归 524 项，合计 578 项和 158 个子测试通过，0 失败，仅有 anyio 和 SQLAlchemy 两类既有弃用警告。覆盖单股与批量评分一致性、同批基准复用、延迟补数截止、数据修订、混合市场调度、同分顺序、名次变化及榜外提醒。
+- 真实数据抽检。执行 `cli.py score 0981.HK 0700.HK AAPL.US MSFT.US --source longbridge --watch --iterations 1`，香港 12 月 22 日 16:00 和美东 12 月 21 日 16:00 各有两只可排名标的。去掉行情源后四只本地缓存都停在 12 月 18 日，全部禁止排名。再用 `cli.py score --watchlist S/configs/watchlist.example.txt --source longbridge --sort change --top 1 --watch --iterations 1` 验证各市场只展示一名，分别为 700.HK（+1.18）与 AAPL.US（+0.93），均未通过做多检查。S 表示本策略目录。未读取账户、下单或启动常驻监控。
+- 待验证及下一步。连续跨收盘的名次变化、反转提醒和故障恢复已用可控时钟或合成行情验证，尚未在真实盘中跨多次收盘验证。下一步在真实交易时段对照同批单股结果并测量较大名单处理耗时。自选股使用已闭合历史线，不能保证重建原始推送时序。
+
+## 2026-12-22 单股评分持续监控
+
+- 代码完成。新增 `analysis/watch.py`、`tests/test_asm_pro_us_score_watch.py`，更新 `analysis/history.py`、`analysis/score.py`、`cli.py` 和 [README 监控说明](README.md#持续监控单股评分)。`score --watch` 复用单次评分与市场日历，展示最近 6 根分差，区分分差越线、高周期转向及新通过单股做多检查。保留默认离线、显式联网和只读边界。无策略参数、交易或资金逻辑变更。
+- 离线验收通过。项目虚拟环境执行 `-m pytest -q -p no:cacheprovider tests/test_asm_pro_us_score.py tests/test_asm_pro_us_score_watch.py --tb=short`，单次查询 16 项、监控 21 项通过。另用相同 pytest 选项运行其余 ASM 港美股与长桥相关回归 524 项，合计 561 项和 158 个子测试通过，0 失败，仅有 anyio、SQLAlchemy 两类既有弃用警告。合成行情连续两轮实测评分前缀一致，另覆盖港股午休、提前收市、夏令时、基准迟到、历史修订、故障处理和中断退出。
+- 真实数据抽检。执行 `cli.py score 0981.HK --source longbridge --watch --iterations 1`，香港时间 12 月 22 日 14:45 至 16:00 的 6 根分差依次为 −27.31、−26.23、−26.12、−25.14、−20.53、−20.84。末根仍在退出线下，无新增越线事件。执行 `cli.py score AAPL.US --watch --iterations 1 --json`，本地快照滞后，未生成事件。没有读取账户、发送委托或启动常驻服务。
+- 待验证及下一步。在港美股实际交易时段连续观察至少两次收盘，核对真实数据到达延迟、基准同步和事件去重。跨收盘调度目前仅用可控时钟验证，尚未实测长时间断网和月度额度回退。历史 K 线重算无法还原全部推送过程。
+
+## 2026-12-22 港美股单标的只读评分
+
+- 新增 `analysis/__init__.py`、`analysis/history.py`、`analysis/score.py` 和 `tests/test_asm_pro_us_score.py`。更新 `cli.py`、`broker/signals.py`、`studies/history/research.py` 和 [README 查询说明](README.md#查询单只股票的多空评分)。提取原生 15 分钟批次迭代供预热和查询复用，未修改评分、选股、资金或下单规则。
+- `score 0981.HK` 默认只看缓存，港股前导零只在查询入口归一化。增加 `--source longbridge` 可只读查询，`--json` 可取结构化结果。在请求前固定截止时刻，按正盘交易网格过滤未闭合线，检查同批基准和高周期的可见性。输出最近确认枢轴、分差变化、技术净 RR 上限及假设成交后的保护与目标。无目标或预热不足时不虚构价位。只读诊断不核对账户与当日选股。
+- 实际通过项目虚拟环境执行 `cli.py score 0981.HK --source longbridge`，本地缓存截至 12 月 18 日，联网补齐至 12 月 22 日香港 16:00，引用 14:30 已闭合的高周期。多头 43.68、空头 64.52、分差 −20.84，未通过做多检查。另运行 `cli.py score AAPL.US --source longbridge --json`，覆盖美东 12 月 21 日 16:00。两地均验证了缓存滞后提示，未下单。当前测试会话未加载用户的 PowerShell 包装函数，使用等价的 Python CLI。
+- 以 `-m pytest -q -p no:cacheprovider` 运行新增测试 16 项及相关美股、港股、长桥回归 524 项，合计 540 项和 158 个子测试通过，0 失败，2 类既有依赖弃用警告。已用合成行情验证未闭合线过滤，尚未在实际盘中跨收盘边界或触发 301607 的情况下实测新命令。历史原生线默认按收盘可见重算，不能保证与当时逐笔到达的行情完全一致。
 
 ## 2026-12-22 策略目录整理
 

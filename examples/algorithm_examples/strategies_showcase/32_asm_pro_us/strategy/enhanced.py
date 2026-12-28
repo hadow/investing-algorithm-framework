@@ -10,7 +10,10 @@ from math import fsum, isfinite, nan
 from ..data.actions import ActionEvent
 from ..config import Settings
 from ..data.events import CloseEvent, Conflict, MarketStream
+from ..engine.overnight import hourly_support
+from .entry_momentum import SaturatedEntryScores
 from .indicators import SIDES, norm
+from .market_filter import dual_index_state
 from ..market import MINUTE
 from .original import IndicatorState
 from .signals import Scores, Signals
@@ -93,7 +96,7 @@ def components(row, bar, structure, config, switches):
             # 缺目标只把本方向 RR 分置零，避免污染对侧分数及分差。
             row[f"rr_{side}"] = space.rr if space.rr is not None else 0.0
             row[f"rr_score_{side}"] = space.score
-    # 保留原版最强支撑的口径，目标单独取最近的已确认阻力。
+    # 止损诊断跟随本根评估方向，目标仍取最近的已确认枢轴。
     row["stop_source"] = "demand" if row["demand"] is not None else "lowest_8"
     if row["demand"] is not None:
         row["stop_anchor"] = row["demand"]
@@ -104,9 +107,18 @@ def components(row, bar, structure, config, switches):
         row["stop_anchor_available_at"] = max(b.available_at for b in recent)
     row["stop_rule"] = ("atr" if row["atr_stop_long"] <= row["structural_stop_long"]
                         else "structure")
+    if getattr(config, "allow_short", False):
+        supply = row["supply"]
+        recent = list(structure.bars)[-8:]
+        row.update(short_stop_source="supply" if supply is not None else "highest_8",
+                   short_stop_anchor=supply if supply is not None else max(b.high for b in recent),
+                   short_stop_anchor_available_at=(row["supply_confirmed"] if supply is not None
+                                                   else max(b.available_at for b in recent)),
+                   short_stop_rule="atr" if row["atr_stop_short"] >= row["structural_stop_short"]
+                   else "structure")
 
 
-def benchmark_check(row, benchmark, *, require_bullish=True, symbol="SPY.US"):
+def benchmark_check(row, benchmark, *, require_bullish=True, symbol="SPY.US", side="long"):
     """关闭方向过滤后仍检查同批可见性、高周期对齐和预热，SPY 自身只检查一次。"""
     if row["symbol"] == symbol:
         return ""
@@ -121,8 +133,8 @@ def benchmark_check(row, benchmark, *, require_bullish=True, symbol="SPY.US"):
         return "spy_stale"
     if benchmark["higher_count"] < 200:
         return "spy_warmup"
-    if require_bullish and not benchmark["htf_aligned_long"]:
-        return "spy_not_bullish"
+    if require_bullish and not benchmark[f"htf_aligned_{side}"]:
+        return "spy_not_bullish" if side == "long" else "spy_not_bearish"
     return ""
 
 
@@ -139,11 +151,13 @@ class EntryGate:
     def __init__(self, config, switches):
         self.switches = switches
         self.spy_trend_filter = config.spy_trend_filter
+        self.dual_index_pause = getattr(config, "dual_index_pause", False)
         self.benchmark = config.universe.benchmark
         self.two_stage = config.two_stage
         self.spread = config.spread
+        self.allow_short = getattr(config, "allow_short", False)
         self.signals = Signals(config.min_rr if switches.resistance_rr else 1.2,
-                               self.two_stage, self.spread)
+                               self.two_stage, self.spread, allow_short=self.allow_short)
         self.observation = None
         self.last_end = None
         self.index = -1
@@ -222,11 +236,14 @@ class EntryGate:
                  record_signal=False):
         self.index += 1
         self.signals.update(row, self.index, record_signal=record_signal)
+        # 两侧互斥，平多线不等于开空线。共用持仓检查和意图冷却。
+        side = row.get("entry_side", "long") if self.allow_short else "long"
+        short = side == "short"
         # 只有原有研究对照开关可以完全跳过基准检查。
         spy = (benchmark_check(row, benchmark, require_bullish=self.spy_trend_filter,
-                               symbol=self.benchmark)
+                               symbol=self.benchmark, side=side)
                if self.switches.spy_filter else "")
-        rr = row["net_long"]["reason"] if self.switches.resistance_rr else ""
+        rr = row[f"net_{side}"]["reason"] if self.switches.resistance_rr else ""
         checks = {
             "windows_ready": row["windows_ready"],
             "spy_filter": not spy,
@@ -235,13 +252,17 @@ class EntryGate:
             "flat": not held, "no_pending_entry": not pending,
             "executable_today": executable,
         }
+        if self.dual_index_pause and not short and row.get("dual_index", {}).get("paused"):
+            checks["dual_index_pause"] = False
         if not eligible:
             checks["in_universe"] = False
         if not self.spread and (not self.two_stage or self.two_stage.mode == "pullback"):
             checks["not_chop"] = row["regime"] != "chop"
-        rr_allowed = not rr and isfinite(row["rr_long"]) and row["rr_long"] >= self.signals.min_rr
+        ratio = row[f"rr_{side}"]
+        rr_allowed = not rr and isfinite(ratio) and ratio >= self.signals.min_rr
         if self.spread:
-            checks.update(spread_above_entry=row["spread_above_entry"], rr_allowed=rr_allowed)
+            key = "spread_below_entry" if short else "spread_above_entry"
+            checks.update({key: row[key]}, rr_allowed=rr_allowed)
         elif self.two_stage:
             self._stages(row, checks, rr_allowed)
         else:
@@ -253,13 +274,17 @@ class EntryGate:
         self.missed += int(missed)
         self.candidate = None
         if not failures:
-            levels = Levels(row["close"], row["stop_long"], row["target_long"])
+            levels = Levels(row["close"], row[f"stop_{side}"], row[f"target_{side}"],
+                            direction=-1 if short else 1)
             self.candidate = Candidate(row["symbol"], row["end"], levels)
         row.update(checks=checks, rejected=failures, candidate=not failures,
                    missed_cross=missed, missed_crosses=self.missed,
-                   repeated_while_held=held and row["signal_long"],
+                   repeated_while_held=held and row[f"signal_{side}"],
                    rr_threshold=self.signals.min_rr,
                    plan=asdict(self.candidate) if self.candidate else None)
+        if self.candidate and not short:
+            # 多头沿用原版序列化，历史回放检查点不能因新增默认字段而漂移。
+            row["plan"]["levels"].pop("direction")
 
     def record_intent(self, candidate):
         if candidate is None or candidate != self.candidate:
@@ -273,11 +298,16 @@ class Enhanced:
         if config.variant != "enhanced":
             raise ValueError("增强版候选要求 enhanced 配置")
         self.config = config
+        self.sessions = history.sessions
         self.switches = switches
         self.stream = MarketStream(config, history.sessions, history.actions,
                                    previous_htf=switches.previous_htf)
         self.inputs = {k.symbol: IndicatorState(config, k.symbol, tick_size) for k in history.keys}
-        self.scores = {s: Scores(config.weights) for s in self.inputs}
+        # 仅美股单向做多经过对照。双向、港股和旧版保留共用分差。
+        saturated = (getattr(config.spread, "entry_momentum", None) == "rsi65"
+                     and not config.allow_short and switches.simple_momentum)
+        scoring = SaturatedEntryScores if saturated else Scores
+        self.scores = {s: scoring(config.weights) for s in self.inputs}
         self.gates = {s: EntryGate(config, switches) for s in self.inputs}
 
     def record_intent(self, candidate):
@@ -318,9 +348,24 @@ class Enhanced:
 
         # 同一时刻的标的先全部算完再取 SPY，禁止沿用前一批的过滤结果。
         benchmark = rows.get(self.config.universe.benchmark)
+        environments = {}
         for symbol, row in rows.items():
             end = row["end"]
-            next_time = end if self.config.allow_overnight else end + 15 * MINUTE
+            limits = getattr(self.config, "overnight_limits", None)
+            if limits and limits.trail in ("hourly", "runner") and symbol in held:
+                # 仅向退出执行器提供已闭合的正盘小时低点，冲突分钟已由事件流移除。
+                session = self.sessions[end.astimezone(self.stream.zone).date()]
+                row["hourly_support"] = hourly_support(
+                    session, end, paper_at or end, self.stream.closed[symbol][1].get)
+            if getattr(self.config, "dual_index_pause", False):
+                if end not in environments:
+                    session = self.sessions[end.astimezone(self.stream.zone).date()]
+                    environments[end] = dual_index_state(
+                        self.config, self.stream, session, end, paper_at or end)
+                row["dual_index"] = environments[end]
+            # 尾盘限仓批次只接受退出，交易所提前收盘日使用相同的相对时间。
+            trim = getattr(self.config, "overnight_limits", None) and row.get("entry_side") != "short"
+            next_time = end if self.config.allow_overnight and not trim else end + 15 * MINUTE
             self.gates[symbol].evaluate(
                 row, benchmark, held=symbol in held, pending=symbol in pending,
                 eligible=eligible is None or symbol in eligible,

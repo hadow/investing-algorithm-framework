@@ -93,7 +93,8 @@ class LocalSimulation(Simulation):
             self.last_prices = self.live_prices[now]
             orders = self.book.working
             prices = {s: value for s, (at, value) in self.last_prices.items()
-                      if s not in orders or at >= orders[s].created}
+                      if s not in orders or at > orders[s].created
+                      or at == orders[s].created and orders[s].reason != "overnight_reduce"}
             self.execution.open_minute(now, prices)
         elif self.current and now == self.current.close:
             self.days.append(dict(date=self.current.date.isoformat(), **self.book.snapshot()))
@@ -179,8 +180,8 @@ class Trace:
             config_hash=book.config.config_hash(), last_event=self.steps[-1],
             history_sha256=self.history_hash.hexdigest(), consumed=self.cursor,
             day=book.day, account=book.snapshot(),
-            holdings={s: asdict(p) for s, p in book.positions.items()},
-            orders=[asdict(order) for order in book.orders.values()],
+            holdings={s: p.payload() for s, p in book.positions.items()},
+            orders=[order.payload() for order in book.orders.values()],
             reports=[asdict(report) for report in book.reports.values()],
             working={s: order.id for s, order in book.working.items()},
             cooldown={s: dict(index=gate.index, last_intent=gate.signals.last_signal,

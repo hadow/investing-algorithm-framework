@@ -372,7 +372,7 @@ class TestReadOnly(unittest.TestCase):
         records = self.command("fetch", "--symbols", A, B, "--daily", str(path),
                                "--start", str(HALF.date), "--end", str(HALF.date),
                                "--held-symbols", C, "--pending-symbols", "OLD.US")
-        self.assertEqual({r["symbol"] for r in records}, {SYMBOL, A, C, "OLD.US"})
+        self.assertEqual({r["symbol"] for r in records}, {SYMBOL, A, C, "OLD.US", "QQQ.US"})
 
     def test_task_uses_real_provider_and_receipt_time(self):
         now = HALF.open + 15 * MINUTE + timedelta(seconds=1)

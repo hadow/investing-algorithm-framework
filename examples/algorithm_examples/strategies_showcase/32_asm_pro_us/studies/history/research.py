@@ -83,7 +83,7 @@ def matrix(data, configs, periods, tape):
 def source_hashes():
     """按策略相对路径记录源码，排除缓存、生成物和本地运行数据。"""
     files = list(ROOT.glob("*.py"))
-    for package in ("broker", "data", "engine", "strategy", "studies"):
+    for package in ("analysis", "broker", "data", "engine", "strategy", "studies"):
         files.extend((ROOT / package).rglob("*.py"))
     source = {file.relative_to(ROOT).as_posix(): digest(file) for file in sorted(files)}
     source["market_data.py"] = digest(ROOT.parent / "market_data.py")
@@ -109,7 +109,7 @@ def run(args):
     configs = {False: load_config(DEFAULT_CONFIG.with_name("original.json")),
                True: load_config(DEFAULT_CONFIG).fixed_baseline().model_copy(
                    update={"min_rr": 1.8, "spy_trend_filter": True, "two_stage": None,
-                           "spread": None})}
+                           "spread": None, "allow_short": False})}
     data = load_inputs(args, configs[True])
     metadata = manifest(args, configs, data)
     args.output.parent.mkdir(parents=True, exist_ok=True)

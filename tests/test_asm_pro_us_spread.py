@@ -20,9 +20,9 @@ class TestSpread(EntryCase):
 
     def test_direct_entry_without_prior_bar_or_other_technical_gates(self):
         self.gate.signals.previous["long"] = float("nan")
-        result = self.step(0, 43, rsi=35, trend_long=10, momentum_long=20,
+        result = self.step(0, 47, rsi=35, trend_long=10, momentum_long=20,
                            regime="chop", htf_supertrend_bullish=False, open=102)
-        self.assertEqual(result["spread"], 13)
+        self.assertEqual(result["spread"], 17)
         self.assertTrue(result["signal_long"])
         self.assertTrue(result["candidate"])
         self.assertEqual(result["plan"]["end"], T)
@@ -34,13 +34,13 @@ class TestSpread(EntryCase):
         self.assertEqual(self.step(0, 42)["rejected"], ["spread_above_entry"])
         self.assertFalse(self.step(1, 15)["candidate"])
         self.assertTrue(self.step(2, 42.01)["candidate"])
-        self.assertFalse(self.step(3, 45, rr_long=1.2999)["candidate"])
+        self.assertFalse(self.step(3, 49, rr_long=1.2999)["candidate"])
         self.assertIsNone(self.gate.observation)
         self.assertFalse(self.step(4, 41, rr_long=3)["candidate"])
         self.assertIsNone(self.gate.candidate)
-        self.assertFalse(self.step(5, 45, net_long={"reason": "no_target"},
+        self.assertFalse(self.step(5, 49, net_long={"reason": "no_target"},
                                    target_long=None)["candidate"])
-        self.assertTrue(self.step(6, 45, rr_long=1.3)["candidate"])
+        self.assertTrue(self.step(6, 49, rr_long=1.3)["candidate"])
 
     def test_data_and_account_checks(self):
         for change in (dict(spy=False), dict(windows_ready=False), dict(eligible=False),
@@ -48,15 +48,15 @@ class TestSpread(EntryCase):
                        dict(rvol_reason="missing_slot"), dict(score_short=float("nan")),
                        dict(rr_long=float("inf"))):
             with self.subTest(change=change):
-                result = self.step(0, 45, **change)
+                result = self.step(0, 49, **change)
                 self.assertFalse(result["candidate"])
                 self.assertIsNone(result["plan"])
-        self.step(1, 43)
+        self.step(1, 47)
         self.gate.record_intent(self.gate.candidate)
         # 冷却按实际收到的信号根数推进，不能只跳过时间戳。
         for index in range(2, 7):
-            self.assertFalse(self.step(index, 43)["candidate"])
-        self.assertTrue(self.step(7, 43)["candidate"])
+            self.assertFalse(self.step(index, 47)["candidate"])
+        self.assertTrue(self.step(7, 47)["candidate"])
 
     def test_configurable_thresholds_and_exit_during_cooldown(self):
         rule = config.Spread(entry_above=15, exit_below=-6)
@@ -72,9 +72,9 @@ class TestSpread(EntryCase):
     def test_rank_in_scan_report(self):
         universe = import_module(f"{PACKAGE}.strategy.universe")
         # 强分差优先于净 RR，后者又优先于 Supertrend，最终按量比和代码。
-        inputs = [("F.US", 13, 2, False, 5), ("E.US", 13, 2, True, 1),
-                  ("D.US", 13, 2, True, 1), ("C.US", 13, 2, True, 2),
-                  ("B.US", 13, 3, False, 1), ("A.US", 14, 1.3, False, 1)]
+        inputs = [("F.US", 17, 2, False, 5), ("E.US", 17, 2, True, 1),
+                  ("D.US", 17, 2, True, 1), ("C.US", 17, 2, True, 2),
+                  ("B.US", 17, 3, False, 1), ("A.US", 18, 1.5, False, 1)]
         rows = {}
         for symbol, gap, rr, bullish, rvol in inputs:
             gate = api.EntryGate(spread, api.Switches())

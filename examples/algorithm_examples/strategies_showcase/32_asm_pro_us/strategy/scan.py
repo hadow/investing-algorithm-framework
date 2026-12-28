@@ -11,6 +11,7 @@ from ..config import STRATEGY_VERSION
 from .enhanced import Enhanced, _diagnostic
 from ..data.events import CloseEvent, MarketStream
 from .intraday_rank import Ranking, rank_candidates, reorder
+from .market_filter import index_symbols
 from ..market import History, _symbol, read_history
 from .universe import freeze, read_daily, read_membership
 
@@ -21,7 +22,7 @@ def pool_report(config, pool, held, pending):
         trading_writes_enabled=False, date=pool.day.isoformat(), cutoff=pool.cutoff.isoformat(),
         selected=[asdict(item) for item in pool.selected],
         excluded=[asdict(item) for item in pool.excluded], warnings=list(pool.warnings),
-        monitor=pool.monitor(config.universe.benchmark, held, pending),
+        monitor=pool.monitor(config, held, pending),
         held=sorted(held), pending=sorted(pending),
     )
 
@@ -32,7 +33,8 @@ def account_order(report, blocked):
     if not report.get("intraday") or not blocked.intersection(symbols):
         return symbols
     factors = report["intraday"]
-    order = reorder([s for s in factors["base"] if s not in blocked], factors["values"], "combined")
+    order = reorder([s for s in factors["base"] if s not in blocked], factors["values"],
+                    factors.get("mode", "combined"))
     return order + [s for s in symbols if s in blocked]
 
 
@@ -56,7 +58,11 @@ def scan_batch(config, pool, end, rows, *, held=(), pending=(), paper_at=None, e
             "signal_long", "score_long", "score_short", "rr_long", "rvol",
             "repeated_while_held", "candidate", "rejected", "plan",
         )}
+        if "dual_index" in row and "dual_index" not in report:
+            report["dual_index"] = _diagnostic(row["dual_index"])
         if row.get("entry_mode") == "spread":
+            if "entry_spread" in row:
+                item["entry_spread"] = row["entry_spread"]
             item.update({key: row[key] for key in (
                 "entry_mode", "spread", "entry_above", "exit_below", "spread_exit",
                 "rr_threshold", "htf_supertrend", "htf_supertrend_bullish",
@@ -71,10 +77,15 @@ def scan_batch(config, pool, end, rows, *, held=(), pending=(), paper_at=None, e
                 "momentum_long", "structure_long", "participation", "rr_score_long",
                 "close", "low", "open", "stop_long", "target_long", "rr_threshold",
             )})
+        side = row.get("entry_side", "long")
+        if "entry_side" in row:
+            item.update({k: row[k] for k in ("entry_side", "rr_short", "stop_short", "target_short",
+                                              "spread_below_entry", "short_entry_below", "short_exit",
+                                              "short_exit_above", "signal_short")})
         # 仅在同批次、已预热且无持仓或未完成订单的普通股中排名。
         if row["candidate"] and (not selected or not row["windows_ready"]
                                  or symbol in held or symbol in pending
-                                 or not all(isfinite(row[k]) for k in ("score_long", "rr_long", "rvol"))):
+                                 or not all(isfinite(row[k]) for k in (f"score_{side}", f"rr_{side}", "rvol"))):
             raise ValueError("候选与冻结的股票池或账户快照不一致")
         item["selected"] = selected
         results.append(_diagnostic(item))
@@ -82,7 +93,7 @@ def scan_batch(config, pool, end, rows, *, held=(), pending=(), paper_at=None, e
     ranked = rank_candidates(results, prefer_supertrend=simple, by_spread=config.spread is not None)
     if config.combined and engine is not None:
         if not hasattr(engine, "intraday"):
-            engine.intraday = Ranking("combined")
+            engine.intraday = Ranking(config.spread.ranking)
         visible = {s: row for s, row in rows.items()
                    if row["end"] == end and row["available_at"] <= (paper_at or end)}
         rerank = engine.intraday.prepare(session, end, visible, {}, 1, cutoff=paper_at or end,
@@ -91,6 +102,8 @@ def scan_batch(config, pool, end, rows, *, held=(), pending=(), paper_at=None, e
             ranked = rerank(ranked)
             batch = engine.intraday.batches.pop()
             report["intraday"] = dict(base=batch["raw"], values=batch["factors"])
+            if config.spread.ranking == "quality":
+                report["intraday"]["mode"] = "quality"
             base_rank = {s: i for i, s in enumerate(batch["raw"], 1)}
             for candidate in ranked:
                 candidate["base_rank"] = base_rank[candidate["symbol"]]
@@ -217,7 +230,7 @@ def load_inputs(config, args, *, allow_empty=False):
     members = read_membership(args.membership, args.symbols)
     held = {_symbol(s) for s in args.held_symbols or ()}
     pending = {_symbol(s) for s in args.pending_symbols or ()}
-    names = members.symbols | held | pending | {config.universe.benchmark}
+    names = members.symbols | held | pending | set(index_symbols(config))
     if args.bars or allow_empty:
         history = read_history(args.bars or (), timestamp=args.timestamp or "start", symbols=names,
                                start=args.start, end=last, actions=args.actions, empty_start=first)

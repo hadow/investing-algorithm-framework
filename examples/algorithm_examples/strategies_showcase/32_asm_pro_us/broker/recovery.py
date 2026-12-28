@@ -52,7 +52,7 @@ def check_account(client, book, symbols=()):
     cash, positions, working = read_broker(lambda: account_state(client), "recovery_account")
     owned = set(symbols) | book.occupied
     for s in owned:
-        expected = book.positions[s].shares if s in book.positions else 0
+        expected = book.positions[s].signed_shares if s in book.positions else 0
         if positions.get(s, 0) != expected:
             raise RecoveryError("模拟持仓数量不一致，禁止自动接管或按差额补单")
     known = {book.remote[o.id]["external"]: o.symbol for o in book.working.values()
@@ -112,7 +112,7 @@ def reconcile_book(client, book, session, *, apply, closed, check=True):
     if check:
         check_account(client, book, symbols)
     report = dict(day=str(session.date), paper=True, trading_enabled=False, changes=changes,
-                  positions={s: p.shares for s, p in book.positions.items()},
+                  positions={s: p.signed_shares for s, p in book.positions.items()},
                   working=len(book.working), applied=False)
     if apply and before is not None and book.payload() != book._saved:
         report.update(backup=save_recovery(book, before), applied=True)
@@ -123,10 +123,43 @@ def historical_book(config, folder, session):
     """仅供旧账本核对与跨日交接。按原参数读取，禁止给旧订单改绑新配置。"""
     path = folder / "asm-account.json"
     if path.exists():
-        binding = json.loads(path.read_text(encoding="utf-8"))["binding"]
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        binding = saved["binding"]
         if binding["config"] != config.config_hash():
-            baseline = config.fixed_baseline()
-            if binding["config"] != baseline.config_hash():
+            profiles = [config]
+            if config.risk.allocation or saved.get("allocation"):
+                # 仅跨日读取旧策略，禁止按新方案重算旧仓或改变未结单。
+                values = config.model_dump()
+                values["risk"]["allocation"] = saved.get("allocation")
+                try:
+                    profiles.append(type(config).model_validate(values))
+                except ValueError:
+                    raise RecoveryError("无法核对旧账本资金分配规则") from None
+            if config.overnight_limits:
+                # 只为旧账本重建原绑定。切换周期不放松同日恢复或已生效止损。
+                profiles.extend(config.with_trail(mode) for mode in ("signal", "hourly", "runner")
+                                if mode != config.overnight_limits.trail)
+            if config.spread:
+                # 按明确的历史参数恢复，不放宽同日启动所需的完整哈希校验。
+                for threshold, rr, pause in ((12.0, 1.3, False), (16.0, 1.5, True)):
+                    profiles.append(config.model_copy(update={
+                        "dual_index_pause": pause, "min_rr": rr,
+                        "spread": config.spread.model_copy(update={
+                            "entry_above": threshold, "ranking": "combined", "overnight_limits": None,
+                        }),
+                    }))
+            # 跨日切换或回退时，均须按旧账本的原始动量配置核对完整绑定。
+            if config.spread:
+                other = "original" if config.spread.entry_momentum == "rsi65" else "rsi65"
+                profiles += [p.model_copy(update={
+                    "spread": p.spread.model_copy(update={"entry_momentum": other}),
+                }) for p in profiles]
+            variants = (c.model_copy(update={"allow_short": short})
+                        for profile in profiles for pool in (profile, profile.legacy_universe())
+                        for c in (pool, pool.fixed_baseline())
+                        for short in (False, True))
+            baseline = next((c for c in variants if binding["config"] == c.config_hash()), None)
+            if not baseline:
                 raise RecoveryError("旧账本的策略参数与已知配置不一致")
             config = baseline
     return BrokerBook(config, folder, session)
@@ -188,22 +221,23 @@ def rollover(previous, book, sessions, signals, actions):
         reason = previous.deferred.get(symbol, [None])[0]
         if not reason:
             last = next((o for o in reversed(previous.orders.values())
-                         if o.entry_id == p.entry_id and o.side == "sell"), None)
+                         if o.entry_id == p.entry_id and not o.opening), None)
             if last and last.status == "expired":
                 reason = last.reason
-        if reason and reason not in ("tp1", "tp2"):
+        # 前日未完成的尾盘减仓不能在次日被升级成全平。
+        if reason and reason not in ("tp1", "tp2", "overnight_reduce"):
             book.deferred[symbol] = [reason, None]
     # 两个交易日各自预热 110 日，绝对下标不能沿用，按已闭合信号根数换算。
     for order in previous.orders.values():
         s = order.symbol
-        if order.side != "buy" or s not in signals.engine.gates:
+        if not order.opening or s not in signals.engine.gates:
             continue
         ends = stream.closed[s][15]
         elapsed = sum(t > order.signal_at for t in ends)
         if elapsed < 6:
             book.cooldown[s] = signals.engine.gates[s].index - elapsed
     book.record(signals.session.open, "carry", source=book.carried_from,
-                positions={s: p.shares for s, p in book.positions.items()}, reference=book.reference)
+                positions={s: p.signed_shares for s, p in book.positions.items()}, reference=book.reference)
 
 
 def open_book(client, config, folder, sessions, signals, actions, *, apply):

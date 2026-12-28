@@ -1,7 +1,6 @@
 """阶段 06 的本地事件回测。没有券商上下文、网络连接或外部交易接口。"""
 
 from collections import Counter
-from dataclasses import asdict
 from itertools import tee
 from math import isfinite
 
@@ -48,6 +47,8 @@ class Simulation:
         self.pools = {}
         self.signals = []
         self.warnings = set()
+        if getattr(config, "allow_short", False):
+            self.warnings.add("short_borrow_availability_fees_and_recalls_not_modeled")
         self.counts = Counter()
 
     def prepare(self, inputs, sessions, first, last, ticks):
@@ -94,15 +95,15 @@ class Simulation:
         for row in report["results"]:
             raw = rows.get(row["symbol"])
             if raw and (row["candidate"] or raw["signal_long"] or raw["signal_short"]):
-                # 空方信号保留诊断证据，始终不生成空头订单。
-                self.signals.append(dict(end=report["end"], signal_short=raw["signal_short"],
-                                         **row))
+                # 信号仅作诊断，实际开仓必须通过候选和共享账本复核。
+                self.signals.append(dict(row, end=report["end"], signal_short=raw["signal_short"]))
 
     def release(self, now, end, report, engine):
         # 同批共用收盘时点净值。等待期间不读取之后的分数替换原候选。
         session = self.sessions[end.astimezone(self.zone).date()]
         cutoff = session.close if self.book.config.allow_overnight else session.close - 15 * MINUTE
         blocked = set(report["sold"]) | self.execution.sold | self.book.occupied
+        batch = []
         for symbol in account_order(report, blocked):
             gate = engine.gates[symbol]
             candidate = gate.candidate
@@ -110,16 +111,19 @@ class Simulation:
             if symbol in report["sold"] or symbol in self.execution.sold:
                 reason = "sold_same_bar"
             if (not candidate or candidate.end != end or now >= end + 15 * MINUTE
-                    or now >= cutoff):
+                    or now >= cutoff or (getattr(self.book.config, "overnight_limits", None)
+                                         and candidate.levels.direction == 1
+                                         and now >= session.close - 15 * MINUTE)):
                 reason = "expired_batch"
             if reason:
                 self.book.record(now, "risk_rejected", symbol=symbol,
                                  signal_at=end.isoformat(), reason=reason)
                 continue
-            order = self.book.reserve(candidate, now, report["equity"])
+            batch.append(candidate)
+        for candidate, order in self.book.reserve_ranked(batch, now, report["equity"]):
             if order:
                 # 候选按时到达且仍是当前批，只有实际冻结成功才启动标的冷却。
-                gate.record_intent(candidate)
+                engine.gates[candidate.symbol].record_intent(candidate)
 
     def has_opening(self, now):
         return self.current is not None and now < self.current.close
@@ -146,8 +150,8 @@ class Simulation:
             initial_cash=book.config.risk.capital, counts=dict(self.counts),
             universe=self.pools, days=self.days, final=book.snapshot(),
             signals=self.signals, events=book.log,
-            holdings={s: asdict(p) for s, p in book.positions.items()},
-            outstanding=[asdict(o) for o in book.working.values()],
+            holdings={s: p.payload() for s, p in book.positions.items()},
+            outstanding=[o.payload() for o in book.working.values()],
         )
 
 

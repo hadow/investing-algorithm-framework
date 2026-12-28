@@ -1,5 +1,6 @@
 """验证美股波动率研究的样本隔离、归因、缺档和自动收盘复核。"""
 
+import json
 from datetime import timedelta
 from importlib import import_module
 
@@ -13,7 +14,27 @@ watcher = import_module(f"{PACKAGE}.studies.sizing.volatility_watch")
 cycle = import_module(f"{PACKAGE}.studies.spread.spread_cycle_report")
 
 
-def test_holdout_starts_after_calibration_and_binds_profile():
+@pytest.fixture
+def frozen_config(monkeypatch, tmp_path):
+    # 样本外研究绑定原参数，不能把新正式配置当作历史基线。
+    values = json.loads(study.DEFAULT_CONFIG.read_text(encoding="utf-8"))
+    values.pop("dual_index_pause")
+    values["universe"].update(max_symbols=150, ranking="turnover")
+    values["min_rr"] = 1.3
+    values["spread"].pop("overnight_limits")
+    values["spread"].pop("entry_momentum", None)
+    values["spread"].update(entry_above=12, ranking="combined")
+    path = tmp_path / "frozen.json"
+    path.write_text(json.dumps(values), encoding="utf-8")
+    monkeypatch.setattr(study, "DEFAULT_CONFIG", path)
+
+
+def test_holdout_rejects_new_strategy_config():
+    with pytest.raises(ValueError, match="冻结基线"):
+        study.run()
+
+
+def test_holdout_starts_after_calibration_and_binds_profile(frozen_config):
     assert study.load_config(study.DEFAULT_CONFIG).config_hash() == study.FROZEN
     history = study.sessions_for(True)
     trial = study.sessions_for(False)
@@ -41,7 +62,7 @@ def test_incomplete_last_day_rejected_before_any_fill():
         cycle.replay_groups(None, [(None, dict(batches=[{}], expected=2))], "depth", {}, complete=True)
 
 
-def test_no_partial_or_historical_result_can_trigger_strategy_change(tmp_path, monkeypatch):
+def test_no_partial_or_historical_result_can_trigger_strategy_change(tmp_path, monkeypatch, frozen_config):
     monkeypatch.setattr(study, "FOLDER", tmp_path)
     monkeypatch.setattr(study, "archive", lambda *args: dict(capture_config=study.FROZEN))
     monkeypatch.setattr(study, "attach_atr", lambda *args: None)
@@ -55,7 +76,7 @@ def test_no_partial_or_historical_result_can_trigger_strategy_change(tmp_path, m
     assert study.run()["positive_excess"] is False
 
 
-def test_holdout_rejects_old_capture_config(monkeypatch):
+def test_holdout_rejects_old_capture_config(monkeypatch, frozen_config):
     monkeypatch.setattr(study, "available", lambda sessions, now: (sessions, "complete"))
     monkeypatch.setattr(study, "archive", lambda s, config, *args: dict(capture_config=config.config_hash()))
     with pytest.raises(ValueError, match="采集配置"):

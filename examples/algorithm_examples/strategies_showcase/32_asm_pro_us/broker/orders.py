@@ -1,6 +1,5 @@
 """只向 Longbridge 模拟账户路由 ASM 自有订单。现金和持股只采信券商成交回报。"""
 
-from dataclasses import asdict
 from datetime import date, datetime
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 import json
@@ -53,10 +52,14 @@ class BrokerBook(Ledger):
         data = dict(binding=self.binding, remote=self.remote, deferred=self.deferred,
                     reference=self.reference, carried_from=self.carried_from,
                     actions=actions, dividends=self.dividends, last_report=self.last_report,
-                    orders=[asdict(o) for o in self.orders.values()],
-                    positions={s: asdict(p) for s, p in self.positions.items()},
+                    orders=[o.payload() for o in self.orders.values()],
+                    positions={s: p.payload() for s, p in self.positions.items()},
                     cash=self.cash, fees=self.fees, realized=self.realized, locked=self.locked,
                     cooldown=self.cooldown, last_end=self.last_end, sold=self.sold, log=self.log)
+        rule = getattr(self.config.risk, "allocation", None)
+        if rule:
+            # 供跨日切换时重建旧配置，最终仍须通过原账本的完整哈希核对。
+            data["allocation"] = rule.model_dump()
         return encode(data)
 
     def save(self):
@@ -97,7 +100,7 @@ class BrokerBook(Ledger):
                 row["levels"] = Levels(**row["levels"])
             order = Order(**row)
             self.orders[order.id] = order
-            if order.side == "buy":
+            if order.opening:
                 self.entries.add((order.symbol, order.signal_at))
             if order.status in ("working", "partial"):
                 if order.symbol in self.working:
@@ -115,7 +118,7 @@ class BrokerBook(Ledger):
     def exit(self, symbol, at, reason, quantity=None):
         old = self.working.get(symbol)
         if old and old.id in self.remote:
-            if old.side == "sell" and (old.reason == reason or old.remaining == self.positions[symbol].shares):
+            if not old.opening and (old.reason == reason or old.remaining == self.positions[symbol].shares):
                 return old
             self.cancel(old, at, "exit_pending")
             if symbol not in self.deferred or quantity is None:
@@ -125,13 +128,8 @@ class BrokerBook(Ledger):
 
     def _fill(self, order, report, fee):
         # 真实回报可能在风险锁或撤单请求之后到达。先记已发生成交，再继续撤余量。
-        locked, stale = self.locked, self.stale
-        self.locked, self.stale = False, set()
-        try:
-            super()._fill(order, report, fee)
-        finally:
-            self.locked, self.stale = locked, stale.intersection(self.positions)
-        if order.side == "sell":
+        super()._fill(order, report, fee, confirmed=True)
+        if not order.opening:
             self.sold.add(order.symbol)
 
     def protect(self, symbol, at, low, high):
@@ -139,18 +137,18 @@ class BrokerBook(Ledger):
         if not p:
             return
         if p.first_at and at > p.first_at:
-            p.stop = max(p.stop, p.average)
-        if low <= p.stop:
+            p.stop = (max if p.direction == 1 else min)(p.stop, p.average)
+        if (low <= p.stop if p.direction == 1 else high >= p.stop):
             self.exit(symbol, at, "stop")
             return
         if symbol in self.deferred:
             return
         old = self.working.get(symbol)
-        if old and old.side == "sell":
+        if old and not old.opening:
             return
         for reason, target, sold in (("tp1", p.first, p.tp1_sold), ("tp2", p.target, p.tp2_sold)):
             count = min(self.tranche(symbol, p) - sold, p.shares)
-            if high >= target and count > 0:
+            if (high >= target if p.direction == 1 else low <= target) and count > 0:
                 self.exit(symbol, at, reason, count)
                 return
 
@@ -169,7 +167,9 @@ class Router:
         if client.paper is not True or client.trading_enabled:
             raise ValueError("必须从关闭写入的模拟环境启动")
         self.client, self.book, self.session, self.clock = client, book, session, clock
-        self.executor = LongbridgeOrderExecutor(client)
+        self.executor = LongbridgeOrderExecutor(
+            client, paper_short_orders=getattr(book.config, "allow_short", False)
+            or any(p.direction < 0 for p in book.positions.values()))
         self.portfolio = SimpleNamespace(id="asm-us-paper", trading_symbol="USD")
         self.execution = Execution(book)
         self.forbidden = set()
@@ -180,7 +180,7 @@ class Router:
         self.forbidden = {s for s in positions if s not in self.book.positions}
         self.forbidden.update(s for key, s in working.items() if key not in known)
         for symbol, position in self.book.positions.items():
-            if positions.get(symbol) != position.shares:
+            if positions.get(symbol) != position.signed_shares:
                 self.forbidden.add(symbol)
         return cash
 
@@ -192,13 +192,16 @@ class Router:
 
     def _request(self, order):
         rec = self.book.remote[order.id]
+        metadata = {"longbridge_executed_notional": rec.get("notional", "0")}
+        if order.direction < 0:
+            metadata["paper_short_effect"] = "open" if order.opening else "cover"
         return FrameworkOrder(
             id=int(order.id.split("/")[-1]), target_symbol=order.symbol,
             trading_symbol=self.portfolio.trading_symbol,
             order_type="LIMIT" if rec["price"] else "MARKET", order_side=order.side.upper(),
             price=rec["price"], amount=order.quantity, created_at=order.created,
             external_id=rec.get("external"), filled=order.filled, remaining=order.remaining,
-            metadata={"longbridge_executed_notional": rec.get("notional", "0")},
+            metadata=metadata,
         )
 
     def _writable(self):
@@ -215,31 +218,64 @@ class Router:
         buying = order.side == "buy"
         now = self.clock()
         if order.symbol in self.forbidden:
-            if buying:
+            if order.opening:
                 book.cancel(order, now, "external_activity")
             return
         if (stamp <= order.created or not self.session.trading_at(stamp) or stamp > now
                 or now - stamp >= MINUTE or not isfinite(price) or price <= 0):
             return
         limit = None
-        if buying:
+        if order.opening:
             if (book.locked or book.stale or now >= order.signal_at + 15 * MINUTE
+                    or (buying and getattr(book.config, "overnight_limits", None)
+                        and now >= self.session.close - 15 * MINUTE)
                     or any(r.get("uncertain") for r in book.remote.values())
                     or (book.path.parent / "STOP").exists()):
                 book.cancel(order, now, "entry_blocked")
                 return
-            limit = cents(price, True)
-            review = book.entry_review(order.levels, order.equity, order=order, quote=price, cash=cash)
+            limit = cents(price, buying)
+            if not buying:
+                if (not book.config.allow_short or order.symbol in book.positions
+                        or not 0 < limit < order.levels.stop):
+                    book.cancel(order, now, "short_blocked")
+                    return
+                # 仅在确认无持仓后查询 Sell 额度，不能把已有多仓的可售数量当作可借券量。
+                try:
+                    api = sdk()
+                    estimate = self.client.trade.estimate_max_purchase_quantity(
+                        symbol=order.symbol, order_type=api.OrderType.LO, side=api.OrderSide.Sell,
+                        price=Decimal(str(limit)), currency="USD")
+                    capacity = Decimal(str(estimate.margin_max_qty))
+                    if not capacity.is_finite() or capacity < 1:
+                        raise ValueError("无可卖空数量")
+                    order.quantity = min(order.quantity, int(capacity))
+                except AssertionError:
+                    raise
+                except Exception:
+                    book.cancel(order, now, "short_unavailable")
+                    return
+                now = self.clock()
+                if (now - stamp >= MINUTE or now >= order.signal_at + 15 * MINUTE
+                        or not self.session.trading_at(now) or (book.path.parent / "STOP").exists()):
+                    book.cancel(order, now, "expired_short_quote")
+                    return
+            review = book.entry_review(order.levels, order.equity, order=order,
+                                       quote=limit if not buying else price, cash=cash)
             book.record(now, "quote", order, quote=price, cap=review.shares,
                         rejection=review.reason, **book.portfolio(order))
-            if not review.shares or limit <= order.levels.stop:
+            if not review.shares or order.direction * (limit - order.levels.stop) <= 0:
                 book.cancel(order, now, review.reason or "invalid_limit")
                 return
             order.quantity = review.shares
             order.cash, order.risk = review.space.entry_cost, review.space.order_risk
         elif order.reason in ("tp1", "tp2"):
             p = book.positions[order.symbol]
-            limit = cents(p.first if order.reason == "tp1" else p.target, False)
+            limit = cents(p.first if order.reason == "tp1" else p.target, buying)
+        if not order.opening:
+            p = book.positions.get(order.symbol)
+            if (not p or p.direction != order.direction or order.quantity > p.shares
+                    or p.entry_id != order.entry_id):
+                raise RecoveryError("平仓单与策略持仓不符")
         # 先持久化提交意图。响应丢失后只能核对既有标记，不重新发送。
         marker = self._marker(order)
         if marker.exists():

@@ -10,6 +10,7 @@ from tempfile import TemporaryFile
 from ..market_data import DAY, NY, buckets
 from .config import STRATEGY_VERSION
 from .strategy.enhanced import Switches, explain
+from .strategy.market_filter import index_symbols
 from .data.events import CloseEvent, MarketStream
 from .market import MINUTE, _symbol, _utc, read_history
 
@@ -84,7 +85,7 @@ def run(config, args):
             raise ValueError("explain 要求 enhanced 配置、--symbol 和 --at")
         at = _utc(args.at, "--at")
         symbol = _symbol(args.symbol)
-        args.symbols = [symbol, config.universe.benchmark]
+        args.symbols = [symbol, *index_symbols(config)]
         day = at.astimezone(NY).date()
         if (args.start and args.start > day) or (args.end and args.end < day):
             raise ValueError("--at 不在指定日期范围内")

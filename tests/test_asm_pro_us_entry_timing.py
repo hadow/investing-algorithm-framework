@@ -26,9 +26,9 @@ def prefix(start=T, minutes=5, price=100, symbol=A):
 
 
 def signal(at=T):
-    return dict(symbol=A, end=at, spread=15, rr_long=1.5, rvol=1.2,
+    return dict(symbol=A, end=at, spread=17, rr_long=1.5, rvol=1.2,
                 candidate=True, htf_supertrend_bullish=True, close=100,
-                stop_long=98, target_long=104, score_long=65, score_short=50,
+                stop_long=98, target_long=104, score_long=67, score_short=50,
                 checks=dict(windows_ready=True, spread_above_entry=True, rr_allowed=True))
 
 
@@ -38,8 +38,8 @@ class EntryTiming(unittest.TestCase):
         previous.update(candidate=False, close=102, rr_long=0.4)
         previous["checks"]["rr_allowed"] = False
         row = study.frozen_entry(profile, previous, prefix())
-        self.assertGreater(row["rr_long"], 1.3)
-        self.assertEqual((row["spread"], row["close"], previous["close"]), (15, 100, 102))
+        self.assertGreaterEqual(row["rr_long"], profile.min_rr)
+        self.assertEqual((row["spread"], row["close"], previous["close"]), (17, 100, 102))
         self.assertIsNone(study.frozen_entry(profile, previous, prefix(price=102)))
         previous["checks"]["spread_above_entry"] = False
         self.assertIsNone(study.frozen_entry(profile, previous, prefix()))

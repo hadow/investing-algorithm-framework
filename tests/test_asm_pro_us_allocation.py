@@ -34,7 +34,11 @@ class AllocationTest(unittest.TestCase):
         self.assertIsNone(profile.risk.max_open_positions)
         self.assertEqual(profile.risk.max_portfolio_risk, .015)
         fixed = profile.fixed_baseline()
-        self.assertEqual(fixed.config_hash()[:8], "4a566ac0")
+        previous = fixed.legacy_universe().model_copy(update=dict(
+            min_rr=1.3, dual_index_pause=False,
+            spread=fixed.spread.model_copy(update={"entry_above": 12.0})))
+        self.assertEqual(previous.config_hash()[:8], "4a566ac0")
+        self.assertNotEqual(previous.config_hash(), fixed.config_hash())
         self.assertNotEqual(profile.config_hash(), fixed.config_hash())
         for changes in (dict(max_open_positions=5), dict(max_portfolio_risk=None),
                         dict(max_portfolio_risk=.016), dict(max_portfolio_risk=True)):
@@ -147,7 +151,7 @@ class AllocationTest(unittest.TestCase):
 class FormalRankTest(EntryCase):
     profile = profile
 
-    def test_two_official_batches_apply_combined_rank_and_keep_both_plans(self):
+    def test_two_official_batches_prioritize_quality_and_keep_both_plans(self):
         names = [A, B]
         selected = tuple(universe.Selection(s, 100, 1e9, 0, "") for s in names)
         pool = universe.Pool(FIRST.date, FIRST.open, selected, (), ())
@@ -162,14 +166,16 @@ class FormalRankTest(EntryCase):
                     stamp = end - i * MINUTE
                     price = 98 if s == A and index == 0 else 100
                     closed[s][1][stamp] = prefix(stamp - MINUTE, 1, price, s)
-                score = (52 if s == A else 44) if index == 0 else (46 if s == A else 45)
+                score = (56 if s == A else 48) if index == 0 else (50 if s == A else 49)
                 rows[s] = self.step(index, score, gate=gates[s], symbol=s, close=100,
                                     htf_supertrend=99, rvol=(3 - index if s == A else 1 + index),
                                     available_at=end, higher_count=220, structure_long=20,
                                     participation=50, rr_score_long=20)
             report = scanner.scan_batch(profile, pool, end, rows, engine=engine, session=FIRST)
         self.assertEqual(report["intraday"]["base"], [A, B])
-        self.assertEqual(report["candidates"], [B, A])
+        self.assertEqual(report["intraday"]["mode"], "quality")
+        self.assertEqual(report["candidates"], [A, B])
+        self.assertEqual(scanner.account_order(report, {A}), [B, A])
         self.assertEqual(scanner.account_order(report, {B}), [A, B])
         self.assertEqual(report["intraday"]["values"][B]["spread_change"], 1)
         self.assertTrue(all(g.candidate for g in gates.values()))

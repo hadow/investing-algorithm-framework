@@ -1,6 +1,6 @@
 """离线美元共享账本。只有已接受的本地成交回报能改变持股和交易现金。"""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from math import floor, fsum, isfinite
 
@@ -27,10 +27,27 @@ class Order:
     fees: float = 0.0
     status: str = "working"
     first_quote: datetime | None = None
+    minimum_shares: int = 0
 
     @property
     def remaining(self):
         return self.quantity - self.filled
+
+    @property
+    def opening(self):
+        return self.id == self.entry_id
+
+    @property
+    def direction(self):
+        return 1 if (self.side == "buy") == self.opening else -1
+
+    def payload(self):
+        data = asdict(self)
+        if not self.minimum_shares:
+            data.pop("minimum_shares")
+        if self.levels and self.levels.direction == 1:
+            data["levels"].pop("direction")
+        return data
 
 
 @dataclass(frozen=True)
@@ -58,6 +75,17 @@ class Position:
     tp1_sold: int = 0
     tp2_sold: int = 0
     first_at: datetime | None = None
+    direction: int = 1
+
+    @property
+    def signed_shares(self):
+        return self.direction * self.shares
+
+    def payload(self):
+        data = asdict(self)
+        if self.direction == 1:
+            data.pop("direction")
+        return data
 
 
 class Ledger:
@@ -90,7 +118,13 @@ class Ledger:
 
     @property
     def available(self):
-        return self.cash - self.frozen
+        return self.cash - self.collateral - self.frozen
+
+    @property
+    def collateral(self):
+        # 同时锁定卖空所得和等额自有资金，空头浮亏额外扣减可用资金。
+        return fsum((p.average + max(p.mark, p.average)) * p.shares
+                    for p in self.positions.values() if p.direction < 0)
 
     @property
     def receivable(self):
@@ -100,7 +134,7 @@ class Ledger:
     @property
     def equity(self):
         return fsum([self.cash, self.receivable,
-                     *(p.mark * p.shares for p in self.positions.values())])
+                     *(p.mark * p.signed_shares for p in self.positions.values())])
 
     @property
     def occupied(self):
@@ -114,11 +148,11 @@ class Ledger:
         if self.order_fee is None:
             fees = (p.average + p.stop) * p.shares * self.config.fee_bps / 10000
         else:
-            fees = (self.order_fee("buy", p.average, p.shares)
-                    + self.order_fee("sell", p.stop, p.shares))
+            fees = (self.order_fee("buy" if p.direction == 1 else "sell", p.average, p.shares)
+                    + self.order_fee("sell" if p.direction == 1 else "buy", p.stop, p.shares))
         if not isfinite(fees) or fees < 0:
             raise ValueError("持仓费用无效")
-        return max(0.0, (p.average - p.stop) * p.shares + fees)
+        return max(0.0, (p.average - p.stop) * p.signed_shares + fees)
 
     def portfolio(self, order=None):
         """复核整笔买入时只剔除本单及其已成交部分，其他冻结一直保留到终态。"""
@@ -126,13 +160,13 @@ class Ledger:
         if limits.max_portfolio_risk is None:
             return {}
         held = [p for p in self.positions.values() if not order or p.entry_id != order.id]
-        pending = [o for o in self.working.values() if o.side == "buy" and o is not order]
+        pending = [o for o in self.working.values() if o.opening and o is not order]
         capital = max(0.0, min(self.equity, limits.capital))
         budget = capital * limits.max_portfolio_risk
         used = fsum(self.position_risk(p) for p in held)
         frozen = fsum(o.risk for o in pending)
         principal = fsum(p.average * p.shares for p in held)
-        cash = min(self.cash + (order.value + order.fees if order else 0),
+        cash = min(self.cash - self.collateral + (order.value + order.fees if order else 0),
                    limits.capital - principal) - fsum(o.cash for o in pending)
         return dict(portfolio_budget=budget, position_risk=used, pending_risk=frozen,
                     remaining_risk=max(0.0, budget - used - frozen),
@@ -141,7 +175,8 @@ class Ledger:
     def lot_for(self, symbol):
         return self.lot
 
-    def entry_review(self, levels, equity, *, order=None, quote=None, cash=None, symbol=None):
+    def entry_review(self, levels, equity, *, order=None, quote=None, cash=None, symbol=None,
+                     cap=None):
         """下单前和报价到达时共用现金、市值、单笔风险及组合风险复核。"""
         available = self.available + (order.cash + order.value + order.fees if order else 0)
         state = self.portfolio(order)
@@ -151,20 +186,25 @@ class Ledger:
         if cash is not None:
             available = min(available, cash)
         lot = self.lot_for(order.symbol if order else symbol)
-        return levels.review(self.config, equity, available, lot=lot,
-                             order_fee=self.order_fee, quote=quote,
-                             cap=order.quantity if order else None,
-                             risk_budget=state.get("remaining_risk"))
+        review = levels.review(self.config, equity, available, lot=lot,
+                               order_fee=self.order_fee, quote=quote,
+                               cap=order.quantity if order else cap,
+                               risk_budget=state.get("remaining_risk"))
+        # 送单前券商可用现金可能比账本更低。部分成交后不强制补齐或卖出。
+        if order and not order.filled and 0 < review.shares < order.minimum_shares:
+            return replace(review, shares=0, reason="allocation_minimum")
+        return review
 
     def snapshot(self):
-        floating = fsum((p.mark - p.average) * p.shares for p in self.positions.values())
+        floating = fsum((p.mark - p.average) * p.signed_shares for p in self.positions.values())
         return dict(cash=self.cash, available=self.available, frozen=self.frozen,
                     reserved_risk=fsum(o.risk for o in self.working.values()),
                     receivable=self.receivable, equity=self.equity, fees=self.fees,
                     realized_gross=self.realized, unrealized=floating, dividends=self.dividends,
                     reference=self.reference, locked=self.locked, stale=sorted(self.stale),
                     marks={s: p.mark for s, p in self.positions.items()},
-                    positions={s: p.shares for s, p in self.positions.items()}, **self.portfolio())
+                    positions={s: p.signed_shares for s, p in self.positions.items()},
+                    **({"short_collateral": self.collateral} if self.collateral else {}), **self.portfolio())
 
     def record(self, at, kind, order=None, **data):
         if order:
@@ -197,6 +237,11 @@ class Ledger:
         state.shares = p.shares if p else 0
         state.stop = p.stop if p else None
         cash = state.apply(event)
+        if p and p.direction == -1:
+            cash = -cash
+            if action.day in state.receivables:
+                pay, amount = state.receivables[action.day]
+                state.receivables[action.day] = (pay, -amount)
         self.cash += cash
         # 入场单仅当日有效。跨日退出先撤旧单位，再按调整后的可售数量重建。
         order = self.working.get(symbol)
@@ -205,8 +250,8 @@ class Ledger:
         if p:
             ratio = action.split_ratio
             # 成本只随拆股换算。已挂出的两个目标和保护价都要按除权价同步转换。
-            self.realized += cash - (p.shares - state.shares / ratio) * p.average
-            self.dividends += state.shares * action.cash_dividend
+            self.realized += cash - (p.shares - state.shares / ratio) * p.average * p.direction
+            self.dividends += state.shares * action.cash_dividend * p.direction
             p.shares, p.stop = state.shares, state.stop
             p.original = floor(p.original * ratio + 1e-9)
             p.tp1_sold = floor(p.tp1_sold * ratio + 1e-9)
@@ -217,7 +262,7 @@ class Ledger:
             if not p.shares:
                 del self.positions[symbol]
                 self.stale.discard(symbol)
-            elif order and order.side == "sell":
+            elif order and not order.opening:
                 count = (min(p.shares, floor(order.remaining * ratio + 1e-9))
                          if order.reason == "slippage_trim" else p.shares)
                 if count:
@@ -255,14 +300,26 @@ class Ledger:
         self.record(at, "order", order)
         return order
 
-    def reserve(self, candidate, at, equity):
+    def reserve_ranked(self, candidates, at, equity):
+        """先冻结同批需求，再逐笔复核。旧配置和旧研究仍调用各自的 reserve。"""
+        from .allocation import plan_batch
+
+        candidates = list(candidates)
+        plans = plan_batch(self, candidates, at, equity)
+        for candidate in candidates:
+            plan = plans.get(candidate.symbol)
+            yield candidate, self.reserve(candidate, at, equity, plan=plan)
+
+    def reserve(self, candidate, at, equity, *, plan=None):
         symbol = candidate.symbol
         if (symbol, candidate.end) in self.entries:
             return None
         if candidate.end > at or (self.last_report and at < self.last_report):
             raise ValueError("不能使用未来候选或回溯入场")
         reason = ""
-        if self.locked or self.stale:
+        if candidate.levels.direction == -1 and not getattr(self.config, "allow_short", False):
+            reason = "short_disabled"
+        elif self.locked or self.stale:
             reason = "loss_lock" if self.locked else "stale_mark"
         elif symbol in self.occupied:
             reason = "occupied"
@@ -272,8 +329,17 @@ class Ledger:
         else:
             if self.config.risk.max_portfolio_risk is not None:
                 equity = min(equity, self.equity, self.config.risk.capital)
-            review = self.entry_review(candidate.levels, equity, symbol=symbol)
+            if plan is None and getattr(self.config.risk, "allocation", None):
+                # 单一候选入口同样遵守已配置的上限，不能绕过批量预算。
+                from .allocation import plan_batch
+
+                plan = plan_batch(self, [candidate], at, equity).get(symbol)
+            options = {"cap": plan.shares} if plan else {}
+            review = self.entry_review(candidate.levels, equity, symbol=symbol, **options)
             reason = review.reason
+            if (plan and reason in ("", "no_capacity")
+                    and (not plan.shares or review.shares < plan.minimum)):
+                reason = "allocation_minimum"
             if reason == "no_capacity" and self.config.risk.max_portfolio_risk is not None:
                 state = self.portfolio()
                 if state["remaining_risk"] < review.space.risk * self.lot_for(symbol):
@@ -282,17 +348,20 @@ class Ledger:
                     reason = "insufficient_cash"
         if reason:
             self.record(at, "risk_rejected", symbol=symbol, signal_at=candidate.end.isoformat(),
-                        reason=reason, **self.portfolio())
+                        reason=reason, **({"allocation": asdict(plan)} if plan else {}),
+                        **self.portfolio())
             return None
         self.record(at, "intent", symbol=symbol, signal_at=candidate.end.isoformat(),
                     equity=equity, budget=equity * self.config.risk.risk_per_trade,
                     entry=candidate.levels.entry, stop=candidate.levels.stop,
                     target=candidate.levels.target, cap=review.shares,
                     planned_risk=review.space.order_risk, planned_cash=review.space.entry_cost,
-                    **self.portfolio())
+                    **({"allocation": asdict(plan)} if plan else {}), **self.portfolio())
         self.entries.add((symbol, candidate.end))
-        return self._new(symbol, "buy", review.shares, at, candidate.end, "entry",
+        side = "buy" if candidate.levels.direction == 1 else "sell"
+        return self._new(symbol, side, review.shares, at, candidate.end, "entry",
                          levels=candidate.levels, equity=equity,
+                         minimum_shares=plan.minimum if plan else 0,
                          cash=review.space.entry_cost, risk=review.space.order_risk)
 
     def exit(self, symbol, at, reason, quantity=None):
@@ -300,23 +369,24 @@ class Ledger:
         p = self.positions.get(symbol)
         if p is None:
             # 旧买单尚无成交时只撤销本地余单，不能凭计划数量创建卖单。
-            if old and old.side == "buy":
+            if old and old.opening:
                 self.cancel(old, at, "replaced_by_exit")
             return None
         quantity = p.shares if quantity is None else quantity
         if type(quantity) is not int or not 0 < quantity <= p.shares:
             raise ValueError("卖出数量超过可售股数或无效")
         if old:
-            if old.side == "sell" and old.remaining == p.shares and quantity < p.shares:
+            if not old.opening and old.remaining == p.shares and quantity < p.shares:
                 return old
-            if old.side == "sell" and old.remaining == quantity and old.reason == reason:
+            if not old.opening and old.remaining == quantity and old.reason == reason:
                 return old
             self.cancel(old, at, "replaced_by_exit")
-        return self._new(symbol, "sell", quantity, at, p.signal_at, reason, p.entry_id)
+        return self._new(symbol, "sell" if p.direction == 1 else "buy", quantity, at,
+                         p.signal_at, reason, p.entry_id)
 
     def cancel_entries(self, at, reason, status="cancelled"):
         for order in list(self.working.values()):
-            if order.side == "buy":
+            if order.opening:
                 self.cancel(order, at, reason, status)
 
     def cancel(self, order, at, reason, status="cancelled"):
@@ -368,32 +438,40 @@ class Ledger:
             self.guard(report.at)
         return True
 
-    def _fill(self, order, report, fee):
+    def _fill(self, order, report, fee, *, confirmed=False):
         symbol, qty, price = order.symbol, report.quantity, report.price
         p = self.positions.get(symbol)
         value = qty * price
-        if order.side == "buy":
-            if self.locked or self.stale or value + fee > self.available + order.cash + 1e-8:
+        if order.opening:
+            if order.levels.direction != order.direction:
+                raise ValueError("入场方向与订单不一致")
+            if not confirmed and (self.locked or self.stale or value + fee > self.available + order.cash + 1e-8):
                 raise ValueError("禁止透支、使用其他订单冻结资金或增加已锁风险")
             if p is None:
                 p = Position(order.id, order.signal_at, report.at, 0, 0, price, price,
-                             order.levels.stop, order.levels.target, 2 * price - order.levels.stop)
+                             order.levels.stop, order.levels.target, 2 * price - order.levels.stop,
+                             direction=order.direction)
                 self.positions[symbol] = p
             if p.entry_id != order.id:
                 raise ValueError("不允许同标的加仓")
             p.average = (order.value + value) / (order.filled + qty)
             p.first = 2 * p.average - order.levels.stop
+            limits = getattr(self.config, "overnight_limits", None)
+            if p.direction == 1 and limits and limits.trail == "runner":
+                # 买入复核仍使用原结构目标。每次实际成交后用累计均价和初始止损重算 2R。
+                p.target = p.average + 2 * (p.first - p.average)
             p.original += qty
             p.shares += qty
             p.mark = price
             order.cash = max(0, order.cash - value - fee)
             order.risk *= (order.remaining - qty) / order.remaining
-            self.cash -= value + fee
+            self.cash -= order.direction * value + fee
         else:
-            if p is None or qty > p.shares or self.available + value < fee:
-                raise ValueError("卖出超过可售数量或费用超过可用现金")
-            self.cash += value - fee
-            self.realized += qty * (price - p.average)
+            if (p is None or qty > p.shares or p.direction != order.direction or p.entry_id != order.entry_id
+                    or (not confirmed and p.direction == 1 and self.available + value < fee)):
+                raise ValueError("平仓超过自有持仓、方向不符或费用超过可用现金")
+            self.cash += p.direction * value - fee
+            self.realized += p.direction * qty * (price - p.average)
             p.shares -= qty
             if order.reason == "tp1":
                 p.tp1_sold += qty

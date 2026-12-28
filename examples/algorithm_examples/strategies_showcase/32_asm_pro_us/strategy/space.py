@@ -1,6 +1,6 @@
 """增强版的可用空间与跳空复核。只计算研究上限，不改变现金、持仓或订单。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from math import floor, isfinite
 
@@ -52,7 +52,7 @@ def net_space(entry, stop, target, fee_bps, *, direction=1, min_rr=1.8,
     # 先计算整单金额并用于预算比较，避免每股佣金的循环小数再乘回股数。
     risk = d * (price - Decimal(str(stop))) * quantity + opening + fee(stop, -d)
     amounts = dict(risk=float(risk / quantity), quantity=quantity,
-                   order_risk=float(risk), entry_cost=float(price * quantity + d * opening))
+                   order_risk=float(risk), entry_cost=float(price * quantity + opening))
     if target is None:
         return Space(**amounts, room=None, rr=None, score=0, reason="no_target")
     if target <= 0 or d * (target - entry) <= 0:
@@ -78,6 +78,11 @@ class Levels:
     entry: float
     stop: float
     target: float
+    direction: int = field(default=1, kw_only=True)
+
+    def __post_init__(self):
+        if type(self.direction) is not int or self.direction not in (-1, 1):
+            raise ValueError("交易方向无效")
 
     def review(self, config, equity, cash, *, quote=None, lot=1, order_fee=None,
                cap=None, risk_budget=None):
@@ -97,7 +102,8 @@ class Levels:
         def check(price, limit):
             # 不含费用的上界只负责缩小整单费用搜索范围。
             actual = net_space(price, self.stop, self.target,
-                               config.fee_bps if order_fee is None else 0, min_rr=config.min_rr)
+                               config.fee_bps if order_fee is None else 0, min_rr=config.min_rr,
+                               direction=self.direction)
             if not actual.passed:
                 return Review(price, actual, 0, actual.reason)
             upper = min(value_cap / Decimal(str(price)), available / Decimal(str(actual.entry_cost)),
@@ -108,7 +114,8 @@ class Levels:
             # 统一按最终股数给出整单金额。最低佣金替代比例费，超出预算逐手减量。
             while shares:
                 actual = net_space(price, self.stop, self.target, config.fee_bps,
-                                   min_rr=config.min_rr, quantity=shares, order_fee=order_fee)
+                                   min_rr=config.min_rr, quantity=shares, order_fee=order_fee,
+                                   direction=self.direction)
                 if (actual.passed and Decimal(str(actual.order_risk)) <= budget
                         and Decimal(str(actual.entry_cost)) <= available):
                     break

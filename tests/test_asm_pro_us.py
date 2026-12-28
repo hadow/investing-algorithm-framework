@@ -39,7 +39,11 @@ class TestConfig(unittest.TestCase):
         enhanced = config.load_config(ENHANCED)
         self.assertEqual((original.variant, original.min_rr), ("original", 1.2))
         self.assertEqual((enhanced.variant, enhanced.min_rr), ("enhanced", self.values["min_rr"]))
-        common = {"variant", "min_rr", "spy_trend_filter", "two_stage", "spread", "risk"}
+        common = {"variant", "min_rr", "spy_trend_filter", "dual_index_pause", "two_stage", "spread", "risk",
+                  "universe"}
+        self.assertEqual(enhanced.legacy_universe().universe, original.universe)
+        self.assertEqual(enhanced.min_rr, 1.3)
+        self.assertTrue(enhanced.dual_index_pause)
         self.assertEqual(enhanced.fixed_baseline().risk, original.risk)
         self.assertEqual(original.model_dump(exclude=common), enhanced.model_dump(exclude=common))
         self.assertEqual(enhanced.risk.model_dump(), {
@@ -51,7 +55,8 @@ class TestConfig(unittest.TestCase):
             "trend": 0.28, "momentum": 0.28, "structure": 0.22,
             "participation": 0.10, "rr": 0.12,
         })
-        self.assertEqual(enhanced.universe.max_symbols, 150)
+        self.assertEqual(enhanced.universe.max_symbols, 250)
+        self.assertEqual(enhanced.universe.ranking, "quality")
         self.assertEqual(enhanced.fee_bps, 3)
         self.assertTrue(enhanced.allow_overnight)
 
@@ -62,7 +67,7 @@ class TestConfig(unittest.TestCase):
                                 "structure": 0.44})
 
     def test_required_fields(self):
-        for key in self.values.keys() - {"spy_trend_filter", "two_stage", "spread"}:
+        for key in self.values.keys() - {"spy_trend_filter", "dual_index_pause", "allow_short", "two_stage", "spread"}:
             with self.subTest(missing=key), self.assertRaises(ValueError):
                 config.Config.model_validate(
                     {k: v for k, v in self.values.items() if k != key}
@@ -77,7 +82,7 @@ class TestConfig(unittest.TestCase):
         legacy.pop("spy_trend_filter")
         old = config.Config.model_validate(legacy)
         self.assertTrue(old.spy_trend_filter)
-        values = old.model_dump(exclude={"spy_trend_filter"}, exclude_none=True)
+        values = old.model_dump(exclude={"spy_trend_filter", "allow_short"}, exclude_none=True)
         canonical = json.dumps(values, sort_keys=True, separators=(",", ":"))
         self.assertEqual(old.config_hash(), sha256(canonical.encode()).hexdigest())
         enabled = config.Config.model_validate(dict(legacy, spy_trend_filter=True))
@@ -104,12 +109,13 @@ class TestConfig(unittest.TestCase):
         self.reject("risk.max_position_weight", 0, -1, 0.16)
 
     def test_universe_and_cost_bounds(self):
-        self.reject("universe.max_symbols", 29, 151, 150.0)
+        self.reject("universe.max_symbols", 29, 301, 150.0)
+        self.reject("universe.ranking", "volume", "", None)
         self.reject("universe.lookback_days", 19, 21)
         self.reject("universe.min_price", 9.99)
         self.reject("universe.min_average_dollar_volume", 99_999_999)
         self.reject("fee_bps", -1, 10000, True)
-        for size in (30, 40, 50, 150):
+        for size in (30, 40, 50, 150, 200, 250, 300):
             self.values["universe"]["max_symbols"] = size
             self.values["fee_bps"] = 0
             self.assertEqual(config.Config.model_validate(self.values)
@@ -214,7 +220,12 @@ class TestDoctor(unittest.TestCase):
             "strategy": "asm_pro_us", "strategy_version": "1.0.0",
             "config_hash": config.load_config(ENHANCED).config_hash(),
             "min_rr": config.load_config(ENHANCED).min_rr,
-            "spread": {"entry_above": 12, "exit_below": -4, "ranking": "combined"},
+            "allow_short": config.load_config(ENHANCED).allow_short,
+            "universe": config.load_config(ENHANCED).universe.model_dump(),
+            "spread": {"entry_above": 12, "exit_below": -4, "ranking": "quality",
+                       "entry_momentum": "rsi65",
+                       "overnight_limits": {"single": 0.075, "portfolio": 0.5}},
+            "dual_index_pause": True,
             "risk": config.load_config(ENHANCED).risk.model_dump(),
             "spy_trend_filter": config.load_config(ENHANCED).spy_trend_filter,
             "variant": "enhanced", "timezone": "America/New_York",

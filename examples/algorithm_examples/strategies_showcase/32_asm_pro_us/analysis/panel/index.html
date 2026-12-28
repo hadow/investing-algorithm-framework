@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>自选股监控 · ASM Pro</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/panel.css">
+  <script defer src="/panel.js"></script>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <div class="brand">
+      <svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
+        <rect width="36" height="36" rx="10" fill="#4056d8"/>
+        <path d="M7 24 13 14 18 22 26 9M25 19l4 7" fill="none" stroke="white" stroke-linecap="round" stroke-linejoin="round" stroke-width="3.2"/>
+      </svg>
+      ASM Pro
+    </div>
+    <h1>自选股监控</h1>
+    <span id="source">连接中</span>
+    <button id="refresh" title="重新检查两个市场">
+      <svg viewBox="0 0 24 24"><path d="M21 4v6h-6M3 20v-6h6M4 9a8.5 8.5 0 0 1 15-3l2 4M3 14l2 4a8.5 8.5 0 0 0 15-3"/></svg>刷新
+    </button>
+    <button id="edit" class="primary"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>管理自选</button>
+  </div>
+</header>
+<main class="wrap">
+  <p id="offline" role="alert" hidden>本地服务连接中断，页面数据已冻结。正在尝试重连…</p>
+  <div class="markets">
+    <nav id="tabs" aria-label="切换市场"></nav>
+    <div id="schedule"></div>
+  </div>
+  <div class="layout">
+    <section class="board">
+      <div class="heading">
+        <h2>动态排行榜</h2><small id="counts"></small>
+        <label>排序<select id="sort" aria-label="榜单排序">
+          <option value="spread">多空分差</option>
+          <option value="change">分差变化</option>
+          <option value="rr">净 RR</option>
+        </select></label>
+      </div>
+      <div id="notice" hidden></div>
+      <div class="columns"><span>排名</span><span>标的 / 收盘</span><span>多头</span><span>空头</span><span>分差</span><span>变化</span><span>净 RR</span></div>
+      <div id="rows" aria-label="自选股列表"></div>
+      <div id="boardfoot"></div>
+    </section>
+    <section class="details">
+      <div id="summary"></div>
+      <div class="heading">
+        <h2>多空分差走势</h2>
+        <div id="ranges" aria-label="显示交易日数">
+          <button data-days="1">1 日</button><button data-days="3" aria-pressed="true">3 日</button><button data-days="5">5 日</button>
+        </div>
+      </div>
+      <div id="legend"></div>
+      <div id="chart"></div>
+      <div id="technical"></div>
+    </section>
+    <section class="feed">
+      <div class="heading">
+        <h2><svg viewBox="0 0 24 24"><path d="M3 17h18l-2-3V9a7 7 0 0 0-14 0v5zM10 20q2 3 4 0"/></svg>趋势提醒</h2>
+        <small id="total"></small>
+        <button id="notify">开启桌面提醒</button>
+      </div>
+      <div id="alerts" aria-live="polite"></div>
+    </section>
+  </div>
+  <footer>仅供观察 · 每根正盘 15 分钟线收盘后更新 · 排名与价位不代表可成交信号 · 未连接交易账户</footer>
+</main>
+<button id="toast" hidden aria-live="polite"></button>
+<dialog id="editor">
+  <form id="form">
+    <h2>管理自选股</h2>
+    <p>输入港美股代码，以空格、逗号或换行分隔。变更仅用于本次服务，所有已打开的面板同步更新。</p>
+    <textarea id="symbols" aria-label="自选股代码" rows="8" placeholder="0981.HK&#10;AAPL.US" required></textarea>
+    <p id="invalid" role="alert"></p>
+    <div><button type="button" id="cancel">取消</button><button class="primary">更新名单</button></div>
+  </form>
+</dialog>
+</body>
+</html>

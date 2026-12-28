@@ -5,15 +5,18 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from itertools import chain
 import json
-from math import fsum, isfinite
+from math import fsum, isfinite, sqrt
 from pathlib import Path
 import re
+from statistics import median
 
 import pandas as pd
 
 from ...market_data import DAY, NY
 from ..config import _unique_keys
 from ..market import _symbol, _utc
+from .intraday_rank import percentile
+from .market_filter import index_symbols
 
 
 @dataclass(frozen=True)
@@ -164,6 +167,56 @@ class Selection:
     estimated_days: int
     reason: str
 
+    @classmethod
+    def from_record(cls, row):
+        """旧成交额快照保持原样，不用新规则填补当年的因子。"""
+        return QualitySelection(**row) if "quality_score" in row else cls(**row)
+
+
+@dataclass(frozen=True)
+class QualitySelection(Selection):
+    volume_ratio_5_15: float | None
+    trend_consistency_10: float
+    turnover_percentile: float
+    volume_percentile: float
+    trend_percentile: float
+    quality_score: float
+
+
+def quality_factors(bars, allow_short):
+    """仅用同一组已闭合的 20 根日线。分离量能基线，避免近期放量抬高自己的分母。"""
+    volumes = [bar.volume for bar in bars]
+    ratio = None
+    if None not in volumes:
+        baseline = median(volumes[:-5])
+        if baseline > 0:
+            ratio = median(volumes[-5:]) / baseline
+    # 收益均值 / 均方根：连续同向优于一次跳涨，平盘取零。双向策略对称评价。
+    closes = [bar.close for bar in bars[-11:]]
+    changes = [b / a - 1 for a, b in zip(closes, closes[1:])]
+    scale = sqrt(len(changes) * fsum(x * x for x in changes))
+    trend = fsum(changes) / scale if scale else 0.0
+    return ratio, abs(trend) if allow_short else trend
+
+
+def quality_order(eligible, factors):
+    """只在满足硬门槛的普通股中比较。沿用盘中平均百分位和并列处理。"""
+    activity = [factors[r.symbol][0] for r in eligible]
+    stability = [factors[r.symbol][1] for r in eligible]
+    liquidity = percentile([r.average_turnover for r in eligible], True)
+    volume = percentile(activity, True)
+    trend = percentile(stability, True)
+    scores = []
+    for i, row in enumerate(eligible):
+        # 缺量或历史中位数为零时没有可验证的放量贡献，不把它当成无限倍放量。
+        v = volume[i] if activity[i] is not None else 0
+        score = (liquidity[i] + v + trend[i]) / 3
+        scores.append((score, QualitySelection(
+            row.symbol, row.previous_close, row.average_turnover, row.estimated_days, row.reason,
+            activity[i], stability[i], float(liquidity[i]), float(v), float(trend[i]), float(score))))
+    # 入参已按成交额降序、代码升序，同分时保留该顺序。
+    return [row for _, row in sorted(scores, key=lambda pair: pair[0], reverse=True)]
+
 
 @dataclass(frozen=True)
 class Pool:
@@ -177,17 +230,40 @@ class Pool:
     def symbols(self):
         return tuple(row.symbol for row in self.selected)
 
-    def monitor(self, benchmark, held, pending):
-        return sorted({*self.symbols, *held, *pending, benchmark})
+    def monitor(self, config, held, pending):
+        return sorted({*self.symbols, *held, *pending, *index_symbols(config)})
+
+    def take(self, limit, failed=()):
+        """从完整日线排名依次取股，预热缺数不改变其他股票的分数和名次。"""
+        selected, excluded = [], list(self.excluded)
+        for row in self.selected:
+            if row.symbol in failed:
+                excluded.append(replace(row, reason="warmup_unavailable"))
+            elif len(selected) < limit:
+                selected.append(row)
+            else:
+                excluded.append(replace(row, reason="outside_top_n"))
+        return replace(self, selected=tuple(selected),
+                       excluded=tuple(sorted(excluded, key=lambda row: row.symbol)))
 
 
 def freeze(config, day, previous, membership, stream, daily=None):
+    ranked = rank_pool(config, day, previous, membership, stream, daily)
+    return ranked.take(config.universe.max_symbols)
+
+
+def rank_pool(config, day, previous, membership, stream, daily=None):
     """previous 为连续交易日，末项必须是 D−1。原始日线只在截止时点读取一次。"""
     settings = config.universe
+    if (not previous or previous[-1].date >= day
+            or any(a.date >= b.date for a, b in zip(previous, previous[1:]))):
+        raise ValueError("选股日线窗口必须严格递增且早于目标交易日")
     cutoff = previous[-1].close
     if stream.now != cutoff:
         raise ValueError("必须在前一交易日收盘批次结束时冻结名单")
     members = membership.visible(day, cutoff)
+    quality = config.calendar == "XNYS" and settings.ranking == "quality"
+    factors = {}
     warnings = []
     if membership.fixed:
         warnings.append("fixed_list_survivorship_bias")
@@ -202,6 +278,7 @@ def freeze(config, day, previous, membership, stream, daily=None):
                 or member.security_type != "common_stock"):
             return Selection(symbol, None, None, 0, f"not_{market.lower()}_common_stock")
         amounts = []
+        bars = []
         estimated = 0
         close = None
         for session in previous[-settings.lookback_days:]:
@@ -225,6 +302,7 @@ def freeze(config, day, previous, membership, stream, daily=None):
                 amount = bar.close * bar.volume
                 estimated += 1
             amounts.append(amount)
+            bars.append(bar)
         if len(amounts) != settings.lookback_days:
             return Selection(symbol, close, None, estimated, "incomplete_daily_window")
         average = fsum(amounts) / settings.lookback_days
@@ -233,6 +311,8 @@ def freeze(config, day, previous, membership, stream, daily=None):
             reason = "below_min_price"
         elif average < settings.min_average_dollar_volume:
             reason = "below_min_turnover"
+        elif quality:
+            factors[symbol] = quality_factors(bars, config.allow_short)
         return Selection(symbol, close, average, estimated, reason)
 
     eligible, excluded = [], []
@@ -240,7 +320,6 @@ def freeze(config, day, previous, membership, stream, daily=None):
         result = evaluate(symbol, member)
         (excluded if result.reason else eligible).append(result)
     eligible.sort(key=lambda row: (-row.average_turnover, row.symbol))
-    for row in eligible[settings.max_symbols:]:
-        excluded.append(replace(row, reason="outside_top_n"))
-    return Pool(day, cutoff, tuple(eligible[:settings.max_symbols]),
-                tuple(sorted(excluded, key=lambda row: row.symbol)), tuple(warnings))
+    if quality:
+        eligible = quality_order(eligible, factors)
+    return Pool(day, cutoff, tuple(eligible), tuple(excluded), tuple(warnings))

@@ -163,6 +163,15 @@ class TestCapture(unittest.TestCase):
         self.assertEqual(len(quotes.validate(spec, FIRST, profile)), 150)
         with self.assertRaises(ValueError):
             quotes.validate(dict(spec, symbols=names[:-1]), FIRST, profile)
+        pool = [f"S{i}.US" for i in range(250)]
+        full = dict(spec, symbols=pool, selected=[dict(symbol=s) for s in pool],
+                    excluded=[dict(reason="outside_top_n")], qualified=251, limit=250,
+                    universe=dict(max_symbols=250))
+        self.assertEqual(quotes.validate(full, FIRST, profile), set(pool))
+        with self.assertRaises(ValueError):
+            quotes.validate(dict(full, symbols=pool[:-1]), FIRST, profile)
+        smaller = dict(full, symbols=pool[:-1], selected=full["selected"][:-1], qualified=249, excluded=[])
+        self.assertEqual(quotes.validate(smaller, FIRST, profile), set(pool[:-1]))
         report = dict(config_hash=profile.config_hash(), end=T.isoformat(),
                       published_at=(T + 12 * SECOND).isoformat(), paper_cutoff=(T + 11 * SECOND).isoformat(),
                       results=[])

@@ -45,7 +45,7 @@ class PhaseTest(unittest.TestCase):
 
     def test_exact_thresholds_and_first_cross(self):
         state = phase.Phase(profile, "late")
-        advance(state, 0, candidate=False, spread=12)
+        advance(state, 0, candidate=False, spread=profile.spread.entry_above)
         self.assertTrue(advance(state, 1)["candidate"])
         sample = state.candidates[A, T + SPAN]
         self.assertTrue(sample["start"])

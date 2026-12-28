@@ -31,7 +31,7 @@ LOTS.update({"5.HK": 400, "1299.HK": 200, "2800.HK": 500})
 
 def test_market_boundaries_and_existing_profile():
     assert hk.DIRECTORY != paths.DIRECTORY
-    assert config.load_config(ENHANCED).config_hash().startswith("e4432f2c")
+    assert config.load_config(ENHANCED).legacy_universe().config_hash().startswith("57fdb345")
     with pytest.raises(ValueError):
         hk.load(ENHANCED)
     with pytest.raises(ValueError):

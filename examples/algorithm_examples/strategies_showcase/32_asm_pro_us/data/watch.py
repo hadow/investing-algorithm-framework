@@ -7,6 +7,7 @@ from investing_algorithm_framework import Schedule, Task, TimeUnit
 
 from ...market_data import NY, buckets, xnys_sessions
 from ..strategy.enhanced import Enhanced
+from ..strategy.market_filter import index_symbols
 from .fetch import shard
 from ..market import MINUTE, _utc, read_history
 from .quotes import QuoteError, now_utc, poll, security
@@ -39,7 +40,7 @@ class WatchTask(Task):
         for batch in self.stream.batches(self._visible(cutoff), ticks=[cutoff]):
             self.engine.evaluate_batch(batch, eligible=())
         self.pool = freeze(config, day, previous, members, self.stream, daily)
-        self.monitor = self.pool.monitor(config.universe.benchmark, self.held, self.pending)
+        self.monitor = self.pool.monitor(config, self.held, self.pending)
         for symbol in self.monitor:
             security(symbol)
 
@@ -113,7 +114,7 @@ def build_task(config, args, quotes, *, clock=now_utc, sink=None):
     if args.start and args.start > day:
         raise ValueError("预热起日不能晚于交易日")
     members = read_membership(args.membership, args.symbols)
-    names = members.symbols | args.held_symbols | args.pending_symbols | {config.universe.benchmark}
+    names = members.symbols | args.held_symbols | args.pending_symbols | set(index_symbols(config))
     paths = []
     # 明确传入回放文件时只使用该快照，避免本机其他缓存改变历史前缀。
     if not args.bars:

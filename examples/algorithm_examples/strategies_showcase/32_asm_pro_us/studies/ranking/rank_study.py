@@ -12,7 +12,7 @@ from ..entry import entry_quotes, entry_timing
 from ...config import load_config
 from ..entry.entry_execution import Arm, replay_day, visible_minutes
 from ...engine.execution import Execution
-from ...strategy.intraday_rank import MODES, Ranking
+from ...strategy.intraday_rank import Ranking
 from ...market import xnys_sessions
 from ...paths import DEFAULT_CONFIG, DIRECTORY, ROOT
 from .phase_data import archive
@@ -23,6 +23,8 @@ from .trend_phase import outcome
 
 
 OUTPUT = ROOT / "resources" / "intraday-rank"
+# 保留原排名研究的四组口径，新增优先级在 entry_risk 中独立验证。
+MODES = ("close", "price", "trend", "combined")
 
 
 def remember(plans, end, rows):

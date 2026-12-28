@@ -213,7 +213,7 @@ class BrokerCommands(unittest.TestCase):
             self.assertEqual(results[0]["selected"], 2)
             self.assertEqual(results[-1]["yfinance_symbols"], 1)
             for message in ("日线采集 0/2", "301607，使用 yfinance", A, "日线采集 2/2 (100.0%)",
-                            "缓存 0 长桥 1 yfinance 1", "历史预热 3/3", "校验与分钟补缺 3/3",
+                            "缓存 0 长桥 1 yfinance 1", "历史预热 4/4", "校验与分钟补缺 4/4",
                             "已写入 selection.json", "盘前准备完成"):
                 self.assertIn(message, details)
             quotes.broker_history.reset_mock()

@@ -89,6 +89,7 @@ def reserve_batch(router, signals, end, report, values, now):
     router.execution.signal_close(now, values, router.session)
     equity = min(book.equity, book.config.risk.capital)
     blocked = set(book.sold) | set(book.deferred) | router.forbidden | book.occupied
+    batch = []
     for symbol in account_order(report, blocked):
         if ((book.path.parent / "STOP").exists() or symbol in router.forbidden
                 or any(r.get("uncertain") for r in book.remote.values())
@@ -97,7 +98,16 @@ def reserve_batch(router, signals, end, report, values, now):
             continue
         gate = signals.engine.gates[symbol]
         candidate = gate.candidate
-        if candidate and candidate.end == end and book.reserve(candidate, now, equity):
+        if (candidate and getattr(book.config, "overnight_limits", None)
+                and candidate.levels.direction == 1 and now >= router.session.close - 15 * MINUTE):
+            book.record(now, "risk_rejected", symbol=symbol, reason="overnight_cutoff")
+            continue
+        if candidate and candidate.end == end:
+            batch.append(candidate)
+    for candidate, order in book.reserve_ranked(batch, now, equity):
+        if order:
+            symbol = candidate.symbol
+            gate = signals.engine.gates[symbol]
             gate.record_intent(candidate)
             book.cooldown[symbol] = gate.index
     book.sold.clear()
@@ -226,8 +236,8 @@ def cycle(router, signals, quotes, folder):
         reserve_batch(router, signals, end, report, values, decision)
     if book.occupied or book.remote or book.locked:
         book.save()
-    # 同一批只用决策后新收到的报价。退出先于买入，未获确认不做本地成交。
-    for order in sorted(list(book.working.values()), key=lambda o: o.side == "buy"):
+    # 同一批只用决策后新收到的报价。平仓先于开仓，未获确认不做本地成交。
+    for order in sorted(list(book.working.values()), key=lambda o: o.opening):
         if order.id in book.remote or order.symbol not in snapshots:
             continue
         if router.session.trading_at(now_utc()):
@@ -277,7 +287,8 @@ def connect_session(args, folder, signals, meta):
 def run(args, folder, sessions):
     config = load_config(DEFAULT_CONFIG)
     session = sessions[args.day]
-    status(folder, "warming", trading_enabled=False, min_rr=config.min_rr,
+    status(folder, "warming", trading_enabled=False, min_rr=config.min_rr, allow_short=config.allow_short,
+           dual_index_pause=config.dual_index_pause,
            ranking=config.spread.ranking if config.spread else None, risk=config.risk.model_dump(),
            spy_trend_filter=config.spy_trend_filter, open=session.open.isoformat(),
            close=session.close.isoformat())
@@ -295,9 +306,10 @@ def run(args, folder, sessions):
                min_rr=config.min_rr, spy_trend_filter=config.spy_trend_filter)
         cash = startup_check(client, session, router.refresh)
         meta = dict(push_candlestick_mode=client.push_candlestick_mode,
+                    dual_index_pause=config.dual_index_pause,
                     two_stage=config.two_stage.model_dump() if config.two_stage else None,
                     spread=config.spread.model_dump() if config.spread else None,
-                    min_rr=config.min_rr, spy_trend_filter=config.spy_trend_filter,
+                    min_rr=config.min_rr, spy_trend_filter=config.spy_trend_filter, allow_short=config.allow_short,
                     selected=len(signals.pool.symbols), monitor=len(signals.monitor),
                     carried_from=book.carried_from, restored_positions=len(book.positions),
                     reference=book.reference,

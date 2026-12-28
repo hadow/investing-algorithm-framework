@@ -14,6 +14,7 @@ class PrepareProgress:
         self.item = ""
         self.position = ""
         self.fallback_seen = False
+        self.skipped = False
 
     def show(self, message):
         if not self.quiet:
@@ -30,13 +31,15 @@ class PrepareProgress:
         total = len(symbols)
         for index, symbol in enumerate(symbols, 1):
             self.item = symbol
+            self.skipped = False
             self.position = f"{stage} {index - 1}/{total} ({(index - 1) / total:.1%})"
             if index == 1:
                 self.show(f"{self.position} | 正在处理 {symbol}")
             yield symbol
             # 快速读缓存时减少刷屏，慢速下载时按时间报告。
             if index == total or index % 25 == 0 or monotonic() - self.last >= 5:
-                self.show(f"{stage} {index}/{total} ({index / total:.1%}) | 已完成 {symbol}"
+                result = "已跳过" if self.skipped else "已完成"
+                self.show(f"{stage} {index}/{total} ({index / total:.1%}) | {result} {symbol}"
                           f"{self.sources()}")
         self.item = ""
 

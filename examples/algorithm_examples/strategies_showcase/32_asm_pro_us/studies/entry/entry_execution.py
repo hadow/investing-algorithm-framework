@@ -79,11 +79,16 @@ class Arm:
                 continue
             eligible.append(row)
         # 离线排名对照仅调整可尝试顺序，资金与名额仍由共享账本逐笔判断。
+        batch = []
         for row in (rerank(eligible) if rerank else eligible):
             symbol = row["symbol"]
-            levels = Levels(row["close"], row["stop_long"], row["target_long"])
-            equity = min(book.equity, book.config.risk.initial_cash_usd)
-            order = book.reserve(Candidate(symbol, end, levels), at, equity)
+            side = row.get("entry_side", "long")
+            levels = Levels(row["close"], row[f"stop_{side}"], row[f"target_{side}"],
+                            direction=-1 if side == "short" else 1)
+            batch.append(Candidate(symbol, end, levels))
+        equity = min(book.equity, book.config.risk.initial_cash_usd)
+        for candidate, order in book.reserve_ranked(batch, at, equity):
+            symbol = candidate.symbol
             if not order:
                 self.outcomes["risk_rejected"] += 1
                 continue
@@ -112,10 +117,10 @@ class Arm:
                     self.cancel(s, at, "level_touched")
         for s, p in self.book.positions.items():
             if p.first_at and s in bars and bars[s].start >= p.first_at:
-                p.stop = max(p.stop, p.average)
+                p.stop = (max if p.direction == 1 else min)(p.stop, p.average)
         self.execution.close_minute(at, bars)
         for s, order in list(self.book.working.items()):
-            if order.side == "sell" and s in bars and end > order.created:
+            if not order.opening and s in bars and end > order.created:
                 self.execution._sell(order, at, bars[s].close)
         self.peak = max(self.peak, self.book.equity)
         self.drawdown = max(self.drawdown, 1 - self.book.equity / self.peak)
@@ -127,7 +132,8 @@ class Arm:
         if self.book.working.get(symbol) is not order:
             self.cancel(symbol, at, "risk_cancel")
             return
-        if price <= order.levels.stop or price >= order.levels.target:
+        if (order.direction * (price - order.levels.stop) <= 0
+                or order.direction * (order.levels.target - price) <= 0):
             self.cancel(symbol, at, "level_touched")
             return
         if offset == 0 and self.wait:
@@ -243,7 +249,7 @@ def replay_day(session, archive, bars, arms, snapshots=None, revisions=None):
             elif kind == 1:
                 arm.finish(at)
                 rows = {r["symbol"]: dict(r, **{k: float("nan") for k in (
-                    "score_long", "score_short", "trail_long") if r[k] is None})
+                    "score_long", "score_short", "trail_long", "trail_short") if k in r and r[k] is None})
                         for r in batches[end]["rows"]}
                 arm.decide(session, end, at, rows)
             else:

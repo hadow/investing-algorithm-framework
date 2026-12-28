@@ -70,7 +70,7 @@ class IntradayRankTest(unittest.TestCase):
         engine.prepare(FIRST, T, {A: signal()}, data, 1)
         self.assertIsNone(engine.batches[0]["factors"][A]["breakout"])
         at = T + 15 * MINUTE
-        row = dict(signal(at), close=101, spread=17, rvol=1.7)
+        row = dict(signal(at), close=101, spread=19, score_long=69, rvol=1.7)
         engine.prepare(FIRST, at, {A: row}, data, 1)
         values = engine.batches[-1]["factors"][A]
         self.assertEqual(values["breakout"], 1)
@@ -113,7 +113,8 @@ class IntradayRankTest(unittest.TestCase):
                     arm.observe(T, 0, s, T + MINUTE, 100)
                 self.assertEqual(len(arm.book.positions), 4)
                 rows = {"BBB.US": dict(signal(at), symbol="BBB.US", rvol=2),
-                        A: dict(signal(at), spread=16), "H0.US": dict(signal(at), symbol="H0.US", spread=28)}
+                        A: dict(signal(at), spread=18, score_long=68),
+                        "H0.US": dict(signal(at), symbol="H0.US", spread=28)}
                 arm.decide(FIRST, at, at, rows)
                 self.assertEqual(set(arm.pending), {expected})
                 batch = study.audit(arm)["batches"][-1]

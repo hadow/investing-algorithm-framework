@@ -36,7 +36,7 @@ class EntryCase(unittest.TestCase):
         row = sample(score, 30)
         row.update(symbol=A, start=start, end=start + 15 * MINUTE, open=99, low=98.5,
                    htf_end=FIRST.open, htf_aligned_long=False, htf_supertrend_bullish=True,
-                   windows_ready=True, rsi=56, rr_long=1.3, rvol_reason="",
+                   windows_ready=True, rsi=56, rr_long=self.profile.min_rr, rvol_reason="",
                    net_long={"reason": ""}, target_long=104)
         row.update(changes)
         benchmark = dict(symbol=SYMBOL, end=row["end"], available_at=row["end"],

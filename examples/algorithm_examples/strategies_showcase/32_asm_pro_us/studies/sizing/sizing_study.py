@@ -83,13 +83,13 @@ class SizingLedger(Ledger):
                                           state["position_risk"] - state["pending_risk"])
         return state
 
-    def reserve(self, candidate, at, equity):
+    def reserve(self, candidate, at, equity, *, plan=None):
         values = self.batch[candidate.symbol]
         scale, cash_cap = allocation(self.mode, values, self.config.risk.capital)
         original = candidate.levels
         levels = SizedLevels(original.entry, original.stop, original.target, scale, cash_cap)
         # 预算随候选冻结在订单上，后续批次的质量分不会重写已有订单。
-        return super().reserve(replace(candidate, levels=levels), at, equity)
+        return super().reserve(replace(candidate, levels=levels), at, equity, plan=plan)
 
 
 class SizingArm(OpportunityArm):

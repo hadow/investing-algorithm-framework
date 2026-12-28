@@ -16,13 +16,14 @@ from investing_algorithm_framework.infrastructure.longbridge.runtime import atom
 
 from ...market_data import buckets
 from . import signals as broker_signals
-from .history import cache_rows
+from .history import MISSING_HISTORY, cache_rows
 from .progress import PrepareProgress
 from ..config import load_config
+from ..strategy.market_filter import index_symbols
 from ..market import MINUTE, NY, _observation, xnys_sessions
 from ..paths import DEFAULT_CONFIG, DEFAULT_MEMBERSHIP, DIRECTORY, ROOT
 from ..data.quotes import QuoteError, Quotes, category, client_options, now_utc, require_cache
-from ..strategy.universe import Daily, freeze, read_membership
+from ..strategy.universe import Daily, rank_pool, read_membership
 
 
 class PaperClient(LongbridgeClient):
@@ -149,26 +150,120 @@ def calendar(day, now):
     return sessions
 
 
+def missing_history(exc, symbol, period, first, last, required, failures, progress):
+    """仅隔离可识别的单股缺数，不吞掉供应商故障或关键标的错误。"""
+    if str(exc) not in MISSING_HISTORY:
+        raise exc
+    detail = f"{symbol} {period} {first} 至 {last} | {exc}"
+    if symbol in required:
+        progress.show(f"必需标的缺少历史行情，停止准备 | {detail}")
+        raise exc
+    failures[symbol] = dict(period=period, first=str(first), last=str(last), error=str(exc))
+    progress.skipped = True
+    progress.show(f"跳过缺数标的 | {detail}")
+
+
+def warm_pool(quotes, config, folder, ranked, managed, ranges, expected, failures, progress):
+    """先处理入选股和必需标的，只为实际出现的缺额按冻结名次补取历史。"""
+    required = set(managed) | set(index_symbols(config))
+    limit = config.universe.max_symbols
+    pool = ranked.take(limit)
+    initial = set(pool.symbols)
+    checked = set()
+    failed = set()
+    spec = dict(ranges=[[str(a), str(b)] for a, b in ranges])
+    hourly_gaps = {}
+    bad = missing = 0
+    while True:
+        monitor = pool.monitor(config, managed, ())
+        pending = [s for s in monitor if s not in checked]
+        if not pending:
+            break
+        if failed:
+            progress.show(f"按原排名递补 {len(pending)} 只 | {', '.join(pending)}")
+        ready = []
+        for symbol in progress.track("历史预热", pending):
+            for start, end in ranges:
+                try:
+                    cache_rows(quotes, folder, symbol, "Min_15", start, end, progress=progress)
+                except QuoteError as exc:
+                    missing_history(exc, symbol, "Min_15", start, end, required, failures, progress)
+                    failed.add(symbol)
+                    break
+            else:
+                ready.append(symbol)
+                if len(ready) % 5 == 0 or len(ready) == len(pending):
+                    print(json.dumps(dict(warmed_files_for=len(checked) + len(ready),
+                                          total=len(monitor))), flush=True)
+        for symbol in progress.track("校验与分钟补缺", ready):
+            try:
+                valid, invalid = broker_signals.load_bars(
+                    symbol, spec, folder, expected, quotes, hourly_gaps=hourly_gaps, progress=progress,
+                )
+                if not valid:
+                    raise QuoteError("empty_history")
+            except QuoteError as exc:
+                missing_history(exc, symbol, "Min_15", ranges[0][0], ranges[-1][1],
+                                required, failures, progress)
+                failed.add(symbol)
+                hourly_gaps.pop(symbol, None)
+                continue
+            checked.add(symbol)
+            bad += invalid
+            missing += len(expected) - len(valid)
+        pool = ranked.take(limit, failed)
+        if not pool.selected:
+            raise broker_signals.SelectionError("所有候选均缺少预热行情，未写入盘前快照")
+    replacements = [s for s in pool.symbols if s not in initial]
+    spec.update(missing_hourly=hourly_gaps, history_failures=failures, replacements=replacements,
+                daily_qualified=len(ranked.selected), qualified=len(ranked.selected) - len(failed))
+    return pool, spec, bad, missing
+
+
 def prepare(quotes, config, sessions, membership, folder, *, progress=None):
     from types import SimpleNamespace
+    from .recovery import retained
 
     progress = progress or PrepareProgress(quiet=True)
     day = max(sessions)
+    account = folder / "asm-account.json"
+    if account.is_file():
+        binding = json.loads(account.read_text(encoding="utf-8"))["binding"]
+        if binding["config"] != config.config_hash():
+            raise RecoveryError("当日已有不同配置的模拟账本，禁止覆盖盘前快照")
     prior = sorted(sessions)[:-1]
     days = prior[-config.universe.lookback_days:]
     cutoff = sessions[days[-1]].close
     members = read_membership(membership)
+    managed = retained(folder, day)
+    failures = {}
     daily = {}
     names = [s for s, member in members.visible(day, cutoff).items()
-             if member.security_type == "common_stock"]
+             if member.security_type == "common_stock" and s.endswith(".US")
+             and s not in (config.universe.benchmark, config.universe.comparison)]
     progress.show(f"交易日 {day} | 普通股 {len(names)} 只 | 日线 {days[0]} 至 {days[-1]} | "
                   f"最多选取 {config.universe.max_symbols} 只 | "
                   f"净 RR ≥ {config.min_rr} | SPY 多头过滤{'开启' if config.spy_trend_filter else '关闭'}")
+    if config.universe.ranking == "quality":
+        progress.show("盘前质量排名 | 20 日平均成交额、近 5 日持续放量、10 日价格趋势稳定性等权")
+    if config.dual_index_pause:
+        progress.show("双指数过滤 | SPY 和 QQQ 上一根 15 分钟线同步走弱时暂停新增多仓")
     if config.spread:
+        if config.spread.entry_momentum == "rsi65" and not config.allow_short:
+            progress.show("入场动量 | RSI 65 封顶，持仓退出沿用原始评分")
         progress.show(f"多空分差 | 入场 > {config.spread.entry_above:g} | "
                       f"退出 < {config.spread.exit_below:g} | 4 小时 Supertrend 仅排序")
-        if config.combined:
+        if config.spread.ranking == "quality":
+            progress.show("资金优先级 | 分差和净 RR 的同批百分位等权，并列沿用综合排名")
+        elif config.combined:
             progress.show("综合排名 | 原排名、日内价格位置、趋势持续性等权")
+        if limits := config.overnight_limits:
+            progress.show(f"收盘前 15 分钟停止新增多仓 | 隔夜目标单股 ≤ {limits.single:.1%}，"
+                          f"组合 ≤ {limits.portfolio:.1%}")
+            if limits.trail == "hourly":
+                progress.show("隔夜盈利多仓 | 首次止盈后使用已闭合小时低点保护，保留原止损及保本")
+            elif limits.trail == "runner":
+                progress.show("波段尾仓 | 新多仓按 1R、2R 分批止盈，两批成交后按完整小时低点保护余仓")
     if config.risk.max_portfolio_risk is not None:
         progress.show(f"动态持仓 | 组合计划风险 ≤ {config.risk.max_portfolio_risk:.2%} | "
                       f"单笔 ≤ {config.risk.risk_per_trade:.2%} | 按可用现金逐笔分配")
@@ -178,70 +273,76 @@ def prepare(quotes, config, sessions, membership, folder, *, progress=None):
         progress.show(f"{mode} | 15 分钟 RSI > 50 | "
                       f"评分 ≥ {config.two_stage.min_score:g} | 观察 {config.two_stage.watch_bars} 根")
     for symbol in progress.track("日线采集", sorted(names)):
-        for stamp, _, _, _, close, volume, turnover in cache_rows(
-            quotes, folder, symbol, "Day", days[0], days[-1], progress=progress,
-        ):
+        try:
+            rows = cache_rows(quotes, folder, symbol, "Day", days[0], days[-1], progress=progress)
+        except QuoteError as exc:
+            missing_history(exc, symbol, "Day", days[0], days[-1], managed, failures, progress)
+            continue
+        for stamp, _, _, _, close, volume, turnover in rows:
             d = datetime.fromtimestamp(stamp, NY).date()
             if d in days:
-                if close <= 0 or volume < 0 or (turnover is not None and turnover < 0):
+                if (not isfinite(close) or close <= 0 or not isfinite(volume) or volume < 0
+                        or (turnover is not None and (not isfinite(turnover) or turnover < 0))):
                     raise ValueError("日线数据无效")
                 daily.setdefault((symbol, d), []).append(
                     Daily(close, volume, turnover, sessions[d].close)
                 )
-    pool = freeze(config, day, [sessions[d] for d in days], members,
-                  SimpleNamespace(now=cutoff), daily)
+    ranked = rank_pool(config, day, [sessions[d] for d in days], members,
+                       SimpleNamespace(now=cutoff), daily)
+    pool = ranked.take(config.universe.max_symbols)
     if not pool.symbols or any(r.reason == "daily_conflict" for r in pool.excluded):
         raise ValueError("普通股日线冲突或无合格标的")
     # 上市不足 20 个交易日等缺口由 freeze 逐股排除，不用较早日线补足。
     incomplete = [r.symbol for r in pool.excluded if r.reason == "incomplete_daily_window"]
+    qualified = len(ranked.selected)
+    if config.universe.ranking == "quality":
+        progress.show(f"合格 {qualified} 只 | 入选末位质量分 {pool.selected[-1].quality_score:.4f} | "
+                      f"前五 {', '.join(pool.symbols[:5])}")
     print(json.dumps(dict(ordinary=len(names), selected=len(pool.symbols),
+                          ranking=config.universe.ranking, qualified=qualified,
                           limit=config.universe.max_symbols, incomplete=incomplete,
                           cutoff=cutoff.isoformat())), flush=True)
-    from .recovery import retained
-
     # 老仓即使离开母池也要预热保护与退出指标，不占用新选股名额。
-    managed = retained(folder, day)
-    monitor = pool.monitor(config.universe.benchmark, managed, ())
+    monitor = pool.monitor(config, managed, ())
     warm = prior[-110:]
     ranges = [(warm[i], warm[i:i + 30][-1]) for i in range(0, len(warm), 30)]
     progress.show(f"选股完成 | 入选 {len(pool.symbols)} 只，排除 {len(pool.excluded)} 只 | "
-                  f"含持仓、待核对委托及基准 {config.universe.benchmark} 共预热 {len(monitor)} 只，"
+                  f"含持仓、待核对委托及基准 {', '.join(index_symbols(config))} 共预热 {len(monitor)} 只，"
                   f"每只 {len(warm)} 个交易日、{len(ranges)} 个分片")
-    # 只在预热阶段读取正盘原生 15 分钟线，盘中执行仍由 1 分钟时钟驱动。
-    for index, symbol in enumerate(progress.track("历史预热", monitor), 1):
-        for start, end in ranges:
-            cache_rows(quotes, folder, symbol, "Min_15", start, end, progress=progress)
-        if index % 5 == 0 or index == len(monitor):
-            print(json.dumps(dict(warmed_files_for=index, total=len(monitor))), flush=True)
+    expected = {start for d in warm for start, _, _ in buckets(sessions[d], 15)}
+    pool, history, bad, missing = warm_pool(
+        quotes, config, folder, ranked, managed, ranges, expected, failures, progress)
     manifest = dict(day=str(day), symbols=list(pool.symbols), benchmark=config.universe.benchmark,
+                    dual_index_pause=config.dual_index_pause, indices=list(index_symbols(config)),
                     min_rr=config.min_rr, spy_trend_filter=config.spy_trend_filter,
                     two_stage=config.two_stage.model_dump() if config.two_stage else None,
                     spread=config.spread.model_dump() if config.spread else None,
                     risk=config.risk.model_dump(),
                     ordinary=len(names), limit=config.universe.max_symbols, retained=managed,
+                    universe=config.universe.model_dump(), **history,
                     selected=[asdict(r) for r in pool.selected],
                     excluded=[asdict(r) for r in pool.excluded],
                     cutoff=cutoff.isoformat(), config=config.config_hash(),
-                    ranges=[[str(a), str(b)] for a, b in ranges], warnings=list(pool.warnings))
-
-    expected = {start for d in warm for start, _, _ in buckets(sessions[d], 15)}
-    bad = missing = 0
-    hourly_gaps = {}
-    for symbol in progress.track("校验与分钟补缺", monitor):
-        valid, invalid = broker_signals.load_bars(
-            symbol, manifest, folder, expected, quotes, hourly_gaps=hourly_gaps, progress=progress,
-        )
-        bad += invalid
-        missing += len(expected) - len(valid)
+                    warnings=list(pool.warnings))
+    if failures:
+        manifest["warnings"].append("symbol_history_unavailable")
+        progress.show(f"缺数跳过 {len(failures)} 只 | 递补 {len(history['replacements'])} 只 | "
+                      f"最终入选 {len(pool.selected)} 只")
     fallback = sorted(getattr(quotes, "yahoo_sources", ()))
     manifest["yfinance_history"] = fallback
-    manifest["missing_hourly"] = hourly_gaps
     if fallback:
         manifest["warnings"].append("yfinance_history_price_basis_unverified")
-    atomic_json(folder / "selection.json", manifest)
-    hourly_missing = sum(map(len, hourly_gaps.values()))
+    snapshot = folder / "selection.json"
+    if account.is_file() and snapshot.is_file():
+        existing = json.loads(snapshot.read_text(encoding="utf-8"))
+        if existing["config"] != manifest["config"] or existing["symbols"] != manifest["symbols"]:
+            raise RecoveryError("当日已有模拟账本，禁止更换已冻结的标的")
+    atomic_json(snapshot, manifest)
+    hourly_missing = sum(map(len, history["missing_hourly"].values()))
     yahoo_count = len({symbol for symbol, _ in fallback})
     print(json.dumps(dict(invalid_or_missing=bad, restored=bad - missing, unresolved=missing,
+                          final_selected=len(pool.selected), history_failures=failures,
+                          replacements=history["replacements"],
                           missing_hourly=hourly_missing, yfinance_symbols=yahoo_count)), flush=True)
     progress.show(f"已写入 selection.json | 15分钟线修复 {bad - missing} 根，仍缺 {missing} 根 | "
                   f"小时线缺口 {hourly_missing} 根 | 涉及 yfinance {yahoo_count} 只（含缓存）")

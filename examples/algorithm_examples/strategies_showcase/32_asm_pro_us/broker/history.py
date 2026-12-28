@@ -11,6 +11,10 @@ from ..market import NY, xnys_sessions
 from ..data.quotes import QuoteError, now_utc, security
 
 
+# 只允许明确的单标的历史缺失降级。鉴权、网络、限流和未分类异常必须上抛。
+MISSING_HISTORY = {"empty_history", "historical_unavailable", "yfinance_unavailable"}
+
+
 def _rows(candles, *, yahoo=False):
     # Yahoo 的成交额是收盘价乘成交量，留空交给选股器估算并累计 estimated_days。
     return [[int(c.timestamp.timestamp()), float(c.open), float(c.high), float(c.low),
@@ -81,7 +85,12 @@ def cache_rows(quotes, folder, symbol, period, first, last, *, progress=None):
     if progress:
         progress.counts[source] += 1
     if isinstance(cached, list):
+        if not cached:
+            raise QuoteError("empty_history")
         return cached
+    # 旧区间允许只有小时线，不能因 15 分钟数组为空而误删有效的高周期预热。
+    if not cached["rows"] and not cached.get("hourly"):
+        raise QuoteError("empty_history")
     if quotes is not None:
         if cached["rows"]:
             quotes.yahoo_sources.add((symbol, cached["interval"]))

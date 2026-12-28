@@ -108,8 +108,13 @@ def replay_inputs(data, source):
     published = {datetime.fromisoformat(b["end"]): datetime.fromisoformat(b["published_at"])
                  for b in data["batches"]}
     revisions = {}
-    visible = visible_minutes(folder, entry_quotes.load, cutoffs, revisions)
-    bars = visible_minutes(folder, entry_quotes.load, published, {})
+    reader = entry_quotes.load
+    if data.get("legacy_feed"):
+        from .holding_data import legacy_feed
+
+        reader = legacy_feed
+    visible = visible_minutes(folder, reader, cutoffs, revisions)
+    bars = visible_minutes(folder, reader, published, {})
     if not bars:
         raise ValueError("缺少盘中分钟记录")
     depth = None

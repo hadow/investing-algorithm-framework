@@ -33,10 +33,11 @@ class Scores:
 
 
 class Signals:
-    def __init__(self, min_rr, two_stage=None, spread=None):
+    def __init__(self, min_rr, two_stage=None, spread=None, *, allow_short=False):
         self.min_rr = min_rr
         self.two_stage = two_stage
         self.spread_rule = spread
+        self.allow_short = allow_short
         self.previous = {"long": nan, "short": nan}
         self.last_signal = None
 
@@ -50,14 +51,23 @@ class Signals:
                    bias=1 if spread > 8 else -1 if spread < -8 else 0,
                    cooldown_ready=since >= 6)
         if self.spread_rule:
-            # 逐根独立判断。反向分差只提示退出，发出入场意图才开始冷却。
+            # 平多和开空分开计算，两个方向共用意图冷却，退出不受冷却限制。
             rule = self.spread_rule
-            lead = isfinite(spread) and spread > rule.entry_above
+            entry = row.get("entry_spread", spread)
+            lead = isfinite(entry) and entry > rule.entry_above
             reverse = isfinite(spread) and spread < rule.exit_below
             ready = lead and isfinite(row["rr_long"]) and row["rr_long"] >= self.min_rr
             row.update(entry_mode="spread", entry_above=rule.entry_above, exit_below=rule.exit_below,
                        bias=int(lead) - int(reverse), spread_above_entry=lead, spread_exit=reverse,
                        signal_long=ready and since >= 6, signal_short=reverse)
+            if self.allow_short:
+                lead_short = isfinite(spread) and spread < -rule.entry_above
+                ready_short = lead_short and isfinite(row["rr_short"]) and row["rr_short"] >= self.min_rr
+                row.update(entry_side="short" if spread < 0 else "long",
+                           spread_below_entry=lead_short, short_entry_below=-rule.entry_above,
+                           short_exit=isfinite(spread) and spread > -rule.exit_below,
+                           short_exit_above=-rule.exit_below, signal_short=ready_short and since >= 6)
+                return int(row["signal_long"]) - int(row["signal_short"])
             return int(row["signal_long"])
         direction = 0
         for side, d in SIDES:

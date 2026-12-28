@@ -45,12 +45,12 @@ def cycles(events):
             trade["net"] += event["fraction_cash"] + shares * event["dividend"]
         elif event.get("fill_qty"):
             side, qty = event["side"], event["fill_qty"]
-            if side == "buy":
+            if event.get("reason") == "entry" or ("reason" not in event and side == "buy"):
                 trade = current.setdefault(symbol, dict(
                     symbol=symbol, entry_id=event["entry_id"], opened=event["at"],
                     signal_at=event["signal_at"], net=0.0, fees=0.0, risk=0.0, fills=0,
                 ))
-                trade["risk"] += qty * (event["price"] - stops[symbol])
+                trade["risk"] += qty * abs(event["price"] - stops[symbol])
             trade = current[symbol]
             if trade["entry_id"] != event["entry_id"]:
                 raise ValueError("跨订单混入不同入场周期")

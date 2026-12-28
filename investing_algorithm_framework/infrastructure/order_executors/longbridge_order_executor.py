@@ -90,12 +90,13 @@ def update_order(order, detail):
 class LongbridgeOrderExecutor(OrderExecutor):
     def __init__(
         self, client, priority=1, *, paper_stop_orders=False,
-        paper_stop_buy_day_only=False,
+        paper_stop_buy_day_only=False, paper_short_orders=False,
     ):
         super().__init__(priority=priority)
         self.client = client
         self.paper_stop_orders = paper_stop_orders
         self.paper_stop_buy_day_only = paper_stop_buy_day_only
+        self.paper_short_orders = paper_short_orders
 
     def supports_market(self, market):
         return market.upper() == "LONGBRIDGE"
@@ -139,7 +140,22 @@ class LongbridgeOrderExecutor(OrderExecutor):
                     "A positive limit price is required"
                 )
             kwargs["submitted_price"] = price
-        if side == OrderSide.SELL:
+        effect = (order.metadata or {}).get("paper_short_effect")
+        if effect is not None:
+            # 只允许显式启用的模拟盘美股卖空或回补。普通卖出仍走原有可售股数检查。
+            if (self.client.paper is not True or self.paper_short_orders is not True
+                    or effect not in ("open", "cover")
+                    or (effect == "open" and (side != OrderSide.SELL or kind != OrderType.LIMIT))
+                    or (effect == "cover" and (side != OrderSide.BUY or conditional))):
+                raise OperationalException("Invalid paper short order")
+            positions = self.client.trade.stock_positions([symbol])
+            holdings = [p.quantity for c in positions.channels
+                        for p in c.positions if p.symbol == symbol and p.quantity]
+            if effect == "open" and holdings:
+                raise OperationalException("Short entry requires a flat position")
+            if effect == "cover" and (len(holdings) != 1 or holdings[0] > -quantity):
+                raise OperationalException("Insufficient short position")
+        elif side == OrderSide.SELL:
             positions = self.client.trade.stock_positions([symbol])
             available = sum(
                 p.available_quantity

@@ -12,7 +12,11 @@ from tests.test_asm_pro_us import PACKAGE, ENHANCED, config
 factors = import_module(f"{PACKAGE}.studies.spread.spread_factors")
 report = import_module(f"{PACKAGE}.studies.spread.spread_report")
 signals = import_module(f"{PACKAGE}.strategy.signals")
-profile = config.load_config(ENHANCED)
+# 该组分解样本冻结在原分差 12、净 RR 1.3 的研究版本。
+active = config.load_config(ENHANCED)
+profile = active.model_copy(update=dict(
+    dual_index_pause=False, min_rr=1.3,
+    spread=active.spread.model_copy(update={"entry_above": 12.0})))
 END = datetime(2026, 12, 18, 15, tzinfo=timezone.utc)
 MIN = factors.MINUTE
 

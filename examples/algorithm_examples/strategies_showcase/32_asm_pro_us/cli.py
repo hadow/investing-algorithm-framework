@@ -17,6 +17,9 @@ COMMANDS = {
     "data-audit": "审计行情完整性和时序",
     "signal-dump": "导出 original 信号",
     "explain": "解释 enhanced 单股决策",
+    "score": "港美股只读评分、自选股动态排名和趋势反转提醒",
+    "dashboard": "启动本地港美股自选监控面板（只读）",
+    "order-flow": "美股逐笔成交和盘口只读采集、订单流离线回放",
     "universe": "按盘前可见数据选股",
     "scan": "多标的同步扫描",
     "backtest": "共享资金组合回测",
@@ -136,6 +139,21 @@ def main(argv=None):
                                    formatter_class=argparse.RawDescriptionHelpFormatter)
     root.add_argument("command", choices=COMMANDS, metavar="COMMAND")
     command = root.parse_args(argv[:1]).command
+    if command == "order-flow":
+        from .analysis.order_flow.cli import main as order_flow
+
+        result = order_flow(argv[1:])
+        if result:
+            raise SystemExit(result)
+        return result
+    if command == "dashboard":
+        from .analysis.dashboard import main as dashboard
+
+        return dashboard(argv[1:])
+    if command == "score":
+        from .analysis.score import main as score
+
+        return score(argv[1:])
     if command == "hk":
         from .hk.cli import main as hk_main
 

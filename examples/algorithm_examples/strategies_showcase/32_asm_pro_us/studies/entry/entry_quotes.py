@@ -26,11 +26,25 @@ def load(path):
 
 def validate(spec, session, config):
     names = set(spec["symbols"])
-    if (len(names) != 150 or len(spec["symbols"]) != 150
+    # 老归档固定为 150 只。新归档允许合格数不足上限，但必须能从完整选股明细核对。
+    limit = spec.get("limit", 150)
+    if type(limit) is not int or not 30 <= limit <= 300:
+        raise ValueError("盘前股票池上限无效")
+    expected = limit
+    if "universe" in spec:
+        qualified = spec["qualified"]
+        if (type(qualified) is not int or qualified < 1 or spec["universe"]["max_symbols"] != limit
+                or [row["symbol"] for row in spec["selected"]] != spec["symbols"]
+                or qualified != len(names) + sum(r["reason"] == "outside_top_n" for r in spec["excluded"])):
+            raise ValueError("冻结选股明细与合格数不一致")
+        expected = min(limit, qualified)
+    elif limit != 150:
+        raise ValueError("旧归档必须提供完整 150 只股票")
+    if (len(names) != expected or len(spec["symbols"]) != expected or config.universe.comparison in names
             or spec["day"] != str(session.date) or spec["benchmark"] != config.universe.benchmark
             or spec["benchmark"] in names or not config.spread
             or datetime.fromisoformat(spec["cutoff"]) >= session.open):
-        raise ValueError("必须使用当日完整 150 只股票冻结池及 SPY 基准")
+        raise ValueError("必须使用当日完整股票冻结池及 SPY 基准")
     return names
 
 

@@ -6,7 +6,7 @@ from itertools import groupby
 import json
 
 from ...market_data import DAY, buckets, read_actions
-from .history import cache_rows, hour_slots
+from .history import MISSING_HISTORY, cache_rows, hour_slots
 from ..strategy.enhanced import Enhanced
 from ..data.events import CloseEvent, _aggregate, trading_ends, trading_windows
 from ..market import Bar, CacheKey, History, MINUTE, NY
@@ -43,6 +43,12 @@ def _hourly_windows(session, hourly):
 
 def prewarm(engine, sessions, bars, hourly=None):
     """将原生历史信号周期按收盘顺序送入原有指标，不合成执行分钟或历史委托。"""
+    for _, batch in native_batches(engine, sessions, bars, hourly):
+        engine.evaluate_batch(batch, eligible=())
+
+
+def native_batches(engine, sessions, bars, hourly=None, *, until=None):
+    """预热和单股诊断共享原生 15 分钟批次。查询截止后不再推进事件时钟。"""
     stream = engine.stream
     for session in sessions:
         higher = _hourly_windows(session, (hourly or {}).get(session.date, {}))
@@ -51,6 +57,8 @@ def prewarm(engine, sessions, bars, hourly=None):
             for start, end, short in trading_windows(session, span):
                 windows[end].append((span, start, short, trading_ends(session, start, end, 15 * MINUTE)))
         for start, end, _ in buckets(session, 15):
+            if until is not None and end > until:
+                return
             batch = stream.advance(end)
             # 仅在实际窗口收盘时写入。后续信号仍只引用开始前已完成的高周期。
             for span, bar in higher.get(end, ()):
@@ -66,7 +74,7 @@ def prewarm(engine, sessions, bars, hourly=None):
                     if all(parts):
                         book[span][end] = _aggregate(parts, begin, end, short)
                 batch.append(CloseEvent(15, bar, stream._decision(bar)))
-            engine.evaluate_batch(batch, eligible=())
+            yield end, batch
 
 
 def load_bars(symbol, spec, folder, expected, quotes=None, *, hourly=None, hourly_gaps=None,
@@ -117,7 +125,7 @@ def load_bars(symbol, spec, folder, expected, quotes=None, *, hourly=None, hourl
             minutes = cache_rows(quotes, folder, symbol, "Min_1", day, day, progress=progress)
         except QuoteError as exc:
             # 补洞失败保留缺口，不用过期或更粗的行情代替分钟。
-            if str(exc) != "yfinance_unavailable":
+            if str(exc) not in MISSING_HISTORY:
                 raise
             continue
         for stamp, *values in minutes:
@@ -148,18 +156,25 @@ def build(config, sessions, folder, actions=None, *, managed=()):
             or spec["benchmark"] != config.universe.benchmark):
         raise SelectionError("冻结股票池与当前交易日或配置不符")
     symbols = [security(s) for s in spec["symbols"]]
+    if "universe" in spec:
+        qualified = spec.get("qualified")
+        if (spec["universe"] != config.universe.model_dump() or type(qualified) is not int
+                or spec.get("limit") != config.universe.max_symbols
+                or len(symbols) != min(qualified, config.universe.max_symbols)
+                or len(spec.get("selected", [])) != len(symbols)):
+            raise SelectionError("冻结股票池的选股参数或入选数量不一致")
     if (not 0 < len(symbols) <= config.universe.max_symbols or len(set(symbols)) != len(symbols)
             or set(symbols).intersection((config.universe.benchmark, config.universe.comparison))):
         raise SelectionError("冻结股票池无效")
     # 新快照保留盘前排名依据。旧快照不根据盘后行情补写选股指标。
     if "selected" in spec:
-        selected = tuple(Selection(**row) for row in spec["selected"])
+        selected = tuple(Selection.from_record(row) for row in spec["selected"])
         if [r.symbol for r in selected] != symbols:
             raise SelectionError("冻结股票池与选股排名不一致")
     else:
         selected = tuple(Selection(s, None, None, 0, "") for s in symbols)
     pool = Pool(day, previous[-1].close, selected, (), tuple(spec["warnings"]))
-    monitor = pool.monitor(config.universe.benchmark, managed, ())
+    monitor = pool.monitor(config, managed, ())
     if set(managed) - set(symbols) - set(spec.get("retained", ())):
         raise SelectionError("盘前快照缺少待接管标的，请重新准备")
     keys = tuple(CacheKey(s, "raw", NY.key, "XNYS.regular", "start", "15m") for s in monitor)
@@ -182,7 +197,7 @@ class Signals:
         self.engine = engine
         self.pool = pool
         self.session = session
-        self.monitor = pool.monitor(engine.config.universe.benchmark, managed, ())
+        self.monitor = pool.monitor(engine.config, managed, ())
         self.ends = deque(end for _, end, _ in buckets(session, 15))
 
     def coverage(self):

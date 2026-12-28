@@ -10,7 +10,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from ...market_data import HK, exchange_sessions
-from ..config import RiskLimits, Settings, Spread, Weights, _unique_keys
+from ..config import BaseSpread, RiskLimits, Settings, Weights, _unique_keys
 from ..paths import ROOT
 
 
@@ -62,7 +62,7 @@ class HKConfig(Settings):
     variant: Literal["enhanced"]
     universe: HKUniverse
     weights: Weights
-    spread: Spread
+    spread: BaseSpread
     min_rr: float = Field(gt=0)
     benchmark_trend_filter: bool
     fee_bps: float = Field(gt=10, lt=10000)
