@@ -1,0 +1,53 @@
+{
+  "variant": "enhanced",
+  "data_mode": "offline",
+  "timezone": "America/New_York",
+  "calendar": "XNYS",
+  "timeframes": {
+    "execution": "1m",
+    "signal": "15m",
+    "trend": "240m",
+    "selection": "1d"
+  },
+  "weights": {
+    "trend": 0.28,
+    "momentum": 0.28,
+    "structure": 0.22,
+    "participation": 0.1,
+    "rr": 0.12
+  },
+  "min_rr": 1.3,
+  "spread": {
+    "entry_above": 12,
+    "entry_momentum": "rsi65",
+    "exit_below": -4,
+    "ranking": "quality",
+    "overnight_limits": {
+      "single": 0.075,
+      "portfolio": 0.5,
+      "trail": "signal"
+    }
+  },
+  "spy_trend_filter": false,
+  "dual_index_pause": true,
+  "allow_short": false,
+  "universe": {
+    "benchmark": "SPY.US",
+    "comparison": "QQQ.US",
+    "max_symbols": 250,
+    "ranking": "quality",
+    "lookback_days": 20,
+    "min_price": 10,
+    "min_average_dollar_volume": 100000000
+  },
+  "risk": {
+    "initial_cash_usd": 100000,
+    "risk_per_trade": 0.003,
+    "max_position_weight": 0.15,
+    "max_open_positions": null,
+    "max_portfolio_risk": 0.015,
+    "max_daily_loss": 0.015
+  },
+  "fee_bps": 3,
+  "allow_overnight": true
+}

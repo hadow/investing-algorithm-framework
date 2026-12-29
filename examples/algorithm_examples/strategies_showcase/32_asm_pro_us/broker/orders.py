@@ -25,6 +25,11 @@ from ..strategy.space import Levels
 class BrokerBook(Ledger):
     strategy_name = "asm_pro_us_paper"
 
+    def strategy_parameters(self):
+        if self.config.calendar == "XNYS" and self.config.spread:
+            return dict(risk_per_trade=self.config.risk.risk_per_trade,
+                        exit_below=self.config.spread.exit_below)
+
     def __init__(self, config, folder, session, *, binding=None):
         # 新订单按交易日区分内部编号，兼容历史账本和原有券商提交标记。
         strategy = self.strategy_name
@@ -60,6 +65,9 @@ class BrokerBook(Ledger):
         if rule:
             # 供跨日切换时重建旧配置，最终仍须通过原账本的完整哈希核对。
             data["allocation"] = rule.model_dump()
+        parameters = self.strategy_parameters()
+        if parameters:
+            data["strategy_parameters"] = parameters
         return encode(data)
 
     def save(self):
@@ -72,6 +80,11 @@ class BrokerBook(Ledger):
         data = json.loads(self.path.read_text(encoding="utf-8"))
         if data["binding"] != self.binding:
             raise RecoveryError("模拟账户绑定与日期、配置或策略版本不符")
+        rule = getattr(self.config.risk, "allocation", None)
+        if data.get("allocation") != (rule.model_dump() if rule else None):
+            raise RecoveryError("账本保存的资金分配规则与原配置不符")
+        if "strategy_parameters" in data and data["strategy_parameters"] != self.strategy_parameters():
+            raise RecoveryError("账本保存的单笔风险或退出分差与原配置不符")
         self.reference = data.get("reference", self.reference)
         self.carried_from = data.get("carried_from")
         self.dividends = data.get("dividends", 0.0)
@@ -261,6 +274,11 @@ class Router:
                     return
             review = book.entry_review(order.levels, order.equity, order=order,
                                        quote=limit if not buying else price, cash=cash)
+            rule = getattr(book.config.risk, "allocation", None)
+            if (buying and rule and rule.strict_minimum and review.shares
+                    and review.shares * limit + 1e-8 < order.equity * rule.min_weight):
+                book.cancel(order, now, "allocation_minimum")
+                return
             book.record(now, "quote", order, quote=price, cap=review.shares,
                         rejection=review.reason, **book.portfolio(order))
             if not review.shares or order.direction * (limit - order.levels.stop) <= 0:

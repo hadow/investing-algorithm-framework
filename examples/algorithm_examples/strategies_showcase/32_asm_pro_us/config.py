@@ -57,7 +57,7 @@ class Universe(Settings):
 
 class RiskLimits(Settings):
     # 比例按净值的小数表示。第一版只允许收紧组合风险上限。
-    risk_per_trade: float = Field(gt=0, le=0.003)
+    risk_per_trade: float = Field(gt=0, le=0.004)
     max_position_weight: float = Field(gt=0, le=0.15)
     max_open_positions: int | None = Field(ge=1, le=5)
     max_portfolio_risk: float | None = Field(default=None, gt=0, le=0.015)
@@ -72,9 +72,22 @@ class RiskLimits(Settings):
 
 class Allocation(Settings):
     """美股新开仓预算。软目标只能收紧原有单股上限。"""
-    method: Literal["ranked", "proportional"]
+    method: Literal["ranked", "proportional", "minimum", "balanced", "strict_proportional"]
     target_weight: float = Field(gt=0, le=0.15)
     min_weight: float = Field(ge=0, le=0.15)
+    review_minutes: int | None = Field(default=None, ge=1, le=390)
+
+    @property
+    def strict_minimum(self):
+        return self.method in ("minimum", "balanced", "strict_proportional")
+
+    @model_serializer(mode="wrap")
+    def serialize_allocation(self, handler):
+        # 不改变旧分配方案的快照和账本绑定。
+        values = handler(self)
+        if self.review_minutes is None:
+            values.pop("review_minutes", None)
+        return values
 
 
 class Risk(RiskLimits):

@@ -8,12 +8,85 @@ from unittest.mock import patch
 import json
 import unittest
 
+import pytest
+
 from tests.test_asm_pro_us import PACKAGE
 from tests.test_asm_pro_us_broker import FIRST, A, ONE, orders, sdk, T
 from tests import test_asm_pro_us_broker as broker_tests
 
 
 recovery = import_module(f"{PACKAGE}.broker.recovery")
+
+
+def parameters(risk, exit_below, momentum="rsi65"):
+    config = recovery.load_config(recovery.DEFAULT_CONFIG)
+    values = config.model_dump()
+    values["risk"]["risk_per_trade"] = risk
+    values["spread"].update(exit_below=exit_below, entry_momentum=momentum)
+    return type(config).model_validate(values)
+
+
+def test_legacy_ledger_rolls_to_new_risk_exit_and_momentum_without_rebinding(tmp_path):
+    old = parameters(.003, -4., "original")
+    old = old.model_copy(update={"risk": old.risk.model_copy(update={"allocation": None})})
+    new = parameters(.004, -6.)
+    previous = orders.BrokerBook(old, tmp_path / str(FIRST.date), FIRST)
+    previous.save()
+    saved = json.loads(previous.path.read_bytes())
+    saved.pop("strategy_parameters")
+    previous.path.write_text(json.dumps(saved), encoding="utf-8")
+    before = previous.path.read_bytes()
+    with pytest.raises(recovery.RecoveryError):
+        orders.BrokerBook(new, previous.path.parent, FIRST)
+    assert recovery.historical_book(new, previous.path.parent, FIRST).config == old
+    day = FIRST.date + timedelta(days=1)
+    today = broker_tests.SESSIONS[day]
+    signals = NS(session=today, engine=NS(stream=NS(closed={}), gates={}))
+    client = NS(paper=True, trading_enabled=False)
+    with patch.object(recovery, "check_account"), patch.object(recovery, "Router"):
+        current = recovery.open_book(client, new, tmp_path / str(day), {FIRST.date: FIRST, day: today},
+                                     signals, None, apply=False)
+    assert current.config == new and current.carried_from == str(FIRST.date)
+    assert not current.path.exists() and previous.path.read_bytes() == before
+
+
+def test_recorded_parameters_support_rollback_but_never_override_binding(tmp_path):
+    old = parameters(.0037, -5.5)
+    new = parameters(.003, -4.)
+    book = orders.BrokerBook(old, tmp_path, FIRST)
+    book.save()
+    assert recovery.historical_book(new, tmp_path, FIRST).config == old
+    with pytest.raises(recovery.RecoveryError):
+        recovery.historical_book(new.model_copy(update={"fee_bps": 7.}), tmp_path, FIRST)
+    saved = json.loads(book.path.read_bytes())
+    for params in (None, {}, {"risk_per_trade": .0037, "exit_below": -6.},
+                   {"risk_per_trade": .03, "exit_below": -5.5}):
+        saved["strategy_parameters"] = params
+        book.path.write_text(json.dumps(saved), encoding="utf-8")
+        with pytest.raises(recovery.RecoveryError):
+            recovery.historical_book(new, tmp_path, FIRST)
+        with pytest.raises(recovery.RecoveryError):
+            orders.BrokerBook(old, tmp_path, FIRST)
+
+
+def test_formal_allocation_can_read_pre_ranking_book_and_rejects_altered_rule(tmp_path):
+    new = recovery.load_config(recovery.DEFAULT_CONFIG)
+    values = parameters(.003, -4., "original").legacy_universe().model_dump()
+    values["risk"].pop("allocation")
+    values["dual_index_pause"] = False
+    values["spread"].update(ranking="combined", overnight_limits=None)
+    old = type(new).model_validate(values)
+    assert old.config_hash().startswith("e4432f2c")
+    previous = orders.BrokerBook(old, tmp_path / "previous", FIRST)
+    previous.save()
+    assert recovery.historical_book(new, previous.path.parent, FIRST).config == old
+    current = orders.BrokerBook(new, tmp_path / "current", FIRST)
+    current.save()
+    saved = json.loads(current.path.read_bytes())
+    saved["allocation"]["min_weight"] = .01
+    current.path.write_text(json.dumps(saved), encoding="utf-8")
+    with pytest.raises(recovery.RecoveryError, match="资金分配规则"):
+        orders.BrokerBook(new, current.path.parent, FIRST)
 
 
 @unittest.skipIf(sdk is None, "需要长桥 SDK 枚举")

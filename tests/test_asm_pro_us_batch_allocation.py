@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tests.test_asm_pro_us import PACKAGE, ENHANCED, config
+from tests.test_asm_pro_us import PACKAGE, ENHANCED, FORMAL, config
 from tests.test_asm_pro_us_backtest import FIRST, T, MINUTE, bt, execution, ledger, plan
 
 
@@ -80,12 +80,16 @@ def test_single_candidate_cannot_bypass_allocation():
     assert book.reserve(plan(stop=99), T, book.equity).quantity == 100
 
 
-def test_small_natural_demand_is_never_rounded_up():
-    book = account()
+@pytest.mark.parametrize("rate,expected", [(.003, 14), (.004, 19)])
+def test_small_natural_demand_is_never_rounded_up(rate, expected):
+    profile = groups["share10"]
+    book = ledger.Ledger(profile.model_copy(update={
+        "risk": profile.risk.model_copy(update={"risk_per_trade": rate})}))
+    book.session(FIRST)
     wide = plan("WIDE.US", entry=100, stop=80, target=140)
     order = list(book.reserve_ranked([wide], T, book.equity))[0][1]
-    assert order.quantity == 14 and order.risk <= 300
-    assert next(e for e in book.log if e["kind"] == "intent")["allocation"]["minimum"] == 14
+    assert order.quantity == expected and order.risk <= rate * 100000
+    assert next(e for e in book.log if e["kind"] == "intent")["allocation"]["minimum"] == expected
 
 
 def test_lots_and_fees_remain_within_frozen_limits():
@@ -144,8 +148,8 @@ def test_config_validation_and_legacy_binding(tmp_path):
             recovery.BrokerBook(new, path, FIRST)
 
 
-def test_paper_and_backtest_have_identical_caps_and_cooldowns(tmp_path):
-    profile = groups["share10"]
+@pytest.mark.parametrize("profile,minimum", [(groups["share10"], 20), (config.load_config(FORMAL), 25)])
+def test_paper_and_backtest_have_identical_caps_and_cooldowns(tmp_path, profile, minimum):
     names = [f"S{i}.US" for i in range(11)]
     orders = []
     for live in (False, True):
@@ -159,7 +163,7 @@ def test_paper_and_backtest_have_identical_caps_and_cooldowns(tmp_path):
             paper.reserve_batch(router, NS(engine=engine), T, report, {}, T)
             book = recovery.BrokerBook(profile, tmp_path, FIRST)
             assert set(book.cooldown) == set(names)
-            assert all(o.minimum_shares == 20 for o in book.working.values())
+            assert all(o.minimum_shares == minimum for o in book.working.values())
         else:
             sim = bt.Simulation(profile)
             sim.sessions[FIRST.date] = FIRST

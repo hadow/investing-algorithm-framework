@@ -14,11 +14,22 @@ import unittest
 PACKAGE = "examples.algorithm_examples.strategies_showcase.32_asm_pro_us"
 config = import_module(f"{PACKAGE}.config")
 DIRECTORY = Path(config.__file__).resolve().parent
-ENHANCED = DIRECTORY / "configs" / "enhanced.json"
+# 固定历史股数、费用和哈希的回归用例使用当时的配置。正式参数另行验证。
+ENHANCED = Path(__file__).parent / "fixtures" / "asm_pro_us" / "enhanced_rsi65_legacy.json"
+FORMAL = DIRECTORY / "configs" / "enhanced.json"
 ORIGINAL = DIRECTORY / "configs" / "original.json"
 
 
 class TestConfig(unittest.TestCase):
+    def test_formal_allocation(self):
+        formal = config.load_config(FORMAL)
+        values = config.load_config(ENHANCED).model_dump()
+        values["risk"].update(risk_per_trade=.004, allocation=dict(
+            method="strict_proportional", target_weight=.15, min_weight=.025))
+        values["spread"]["exit_below"] = -6
+        self.assertEqual(formal.model_dump(), values)
+        self.assertIsNone(formal.risk.allocation.review_minutes)
+
     def setUp(self):
         self.values = json.loads(ENHANCED.read_text(encoding="utf-8"))
 
@@ -37,6 +48,7 @@ class TestConfig(unittest.TestCase):
     def test_presets(self):
         original = config.load_config(ORIGINAL)
         enhanced = config.load_config(ENHANCED)
+        self.assertTrue(enhanced.config_hash().startswith("9eb020e4"))
         self.assertEqual((original.variant, original.min_rr), ("original", 1.2))
         self.assertEqual((enhanced.variant, enhanced.min_rr), ("enhanced", self.values["min_rr"]))
         common = {"variant", "min_rr", "spy_trend_filter", "dual_index_pause", "two_stage", "spread", "risk",
@@ -104,7 +116,7 @@ class TestConfig(unittest.TestCase):
     def test_risk_limits(self):
         self.reject("risk.initial_cash_usd", 0, -1, float("inf"))
         self.reject("risk.max_open_positions", 0, 6, 1.5, True)
-        self.reject("risk.risk_per_trade", 0, -0.1, 0.0031, "0.003")
+        self.reject("risk.risk_per_trade", 0, -0.1, 0.0041, "0.003")
         self.reject("risk.max_daily_loss", 0, -1, 0.016)
         self.reject("risk.max_position_weight", 0, -1, 0.16)
 
@@ -218,16 +230,16 @@ class TestDoctor(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {
             "strategy": "asm_pro_us", "strategy_version": "1.0.0",
-            "config_hash": config.load_config(ENHANCED).config_hash(),
-            "min_rr": config.load_config(ENHANCED).min_rr,
-            "allow_short": config.load_config(ENHANCED).allow_short,
-            "universe": config.load_config(ENHANCED).universe.model_dump(),
-            "spread": {"entry_above": 12, "exit_below": -4, "ranking": "quality",
+            "config_hash": config.load_config(FORMAL).config_hash(),
+            "min_rr": config.load_config(FORMAL).min_rr,
+            "allow_short": config.load_config(FORMAL).allow_short,
+            "universe": config.load_config(FORMAL).universe.model_dump(),
+            "spread": {"entry_above": 12, "exit_below": -6, "ranking": "quality",
                        "entry_momentum": "rsi65",
                        "overnight_limits": {"single": 0.075, "portfolio": 0.5}},
             "dual_index_pause": True,
-            "risk": config.load_config(ENHANCED).risk.model_dump(),
-            "spy_trend_filter": config.load_config(ENHANCED).spy_trend_filter,
+            "risk": config.load_config(FORMAL).risk.model_dump(),
+            "spy_trend_filter": config.load_config(FORMAL).spy_trend_filter,
             "variant": "enhanced", "timezone": "America/New_York",
             "calendar": "XNYS", "data_mode": "offline",
             "trading_writes_enabled": False,

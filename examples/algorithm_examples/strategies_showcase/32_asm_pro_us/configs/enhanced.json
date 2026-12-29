@@ -20,7 +20,7 @@
   "spread": {
     "entry_above": 12,
     "entry_momentum": "rsi65",
-    "exit_below": -4,
+    "exit_below": -6,
     "ranking": "quality",
     "overnight_limits": {
       "single": 0.075,
@@ -42,11 +42,16 @@
   },
   "risk": {
     "initial_cash_usd": 100000,
-    "risk_per_trade": 0.003,
+    "risk_per_trade": 0.004,
     "max_position_weight": 0.15,
     "max_open_positions": null,
     "max_portfolio_risk": 0.015,
-    "max_daily_loss": 0.015
+    "max_daily_loss": 0.015,
+    "allocation": {
+      "method": "strict_proportional",
+      "target_weight": 0.15,
+      "min_weight": 0.025
+    }
   },
   "fee_bps": 3,
   "allow_overnight": true

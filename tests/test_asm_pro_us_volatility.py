@@ -6,7 +6,7 @@ from importlib import import_module
 
 import pytest
 
-from tests.test_asm_pro_us import PACKAGE
+from tests.test_asm_pro_us import ENHANCED, PACKAGE
 
 
 study = import_module(f"{PACKAGE}.studies.sizing.volatility_study")
@@ -17,7 +17,7 @@ cycle = import_module(f"{PACKAGE}.studies.spread.spread_cycle_report")
 @pytest.fixture
 def frozen_config(monkeypatch, tmp_path):
     # 样本外研究绑定原参数，不能把新正式配置当作历史基线。
-    values = json.loads(study.DEFAULT_CONFIG.read_text(encoding="utf-8"))
+    values = json.loads(ENHANCED.read_text(encoding="utf-8"))
     values.pop("dual_index_pause")
     values["universe"].update(max_symbols=150, ranking="turnover")
     values["min_rr"] = 1.3

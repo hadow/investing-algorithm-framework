@@ -191,8 +191,12 @@ class Ledger:
                                cap=order.quantity if order else cap,
                                risk_budget=state.get("remaining_risk"))
         # 送单前券商可用现金可能比账本更低。部分成交后不强制补齐或卖出。
-        if order and not order.filled and 0 < review.shares < order.minimum_shares:
-            return replace(review, shares=0, reason="allocation_minimum")
+        if order and not order.filled and review.shares:
+            rule = getattr(self.config.risk, "allocation", None)
+            if (review.shares < order.minimum_shares
+                    or (rule and rule.strict_minimum
+                        and review.price * review.shares + 1e-8 < order.equity * rule.min_weight)):
+                return replace(review, shares=0, reason="allocation_minimum")
         return review
 
     def snapshot(self):
@@ -302,13 +306,18 @@ class Ledger:
 
     def reserve_ranked(self, candidates, at, equity):
         """先冻结同批需求，再逐笔复核。旧配置和旧研究仍调用各自的 reserve。"""
-        from .allocation import plan_batch
+        from .allocation import plan_batch, review_pending
 
         candidates = list(candidates)
         plans = plan_batch(self, candidates, at, equity)
+        rejected = []
         for candidate in candidates:
             plan = plans.get(candidate.symbol)
-            yield candidate, self.reserve(candidate, at, equity, plan=plan)
+            order = self.reserve(candidate, at, equity, plan=plan)
+            if not order and plan and plan.minimum and plan.target >= plan.minimum:
+                rejected.append((candidate, plan))
+            yield candidate, order
+        review_pending(self, at, rejected, equity)
 
     def reserve(self, candidate, at, equity, *, plan=None):
         symbol = candidate.symbol

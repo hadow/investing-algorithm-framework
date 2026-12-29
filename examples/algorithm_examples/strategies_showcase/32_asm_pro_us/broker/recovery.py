@@ -119,6 +119,20 @@ def reconcile_book(client, book, session, *, apply, closed, check=True):
     return report
 
 
+def historical_parameters(config, saved):
+    """仅还原可跨日调整的两项参数。无快照的旧版使用当时发布的固定值。"""
+    params = saved.get("strategy_parameters", {"risk_per_trade": .003, "exit_below": -4.0})
+    if not isinstance(params, dict) or set(params) != {"risk_per_trade", "exit_below"}:
+        raise RecoveryError("旧账本的单笔风险和退出分差记录不完整")
+    values = config.model_dump()
+    values["risk"]["risk_per_trade"] = params["risk_per_trade"]
+    values["spread"]["exit_below"] = params["exit_below"]
+    try:
+        return type(config).model_validate(values)
+    except ValueError:
+        raise RecoveryError("无法核对旧账本的单笔风险和退出分差") from None
+
+
 def historical_book(config, folder, session):
     """仅供旧账本核对与跨日交接。按原参数读取，禁止给旧订单改绑新配置。"""
     path = folder / "asm-account.json"
@@ -126,15 +140,16 @@ def historical_book(config, folder, session):
         saved = json.loads(path.read_text(encoding="utf-8"))
         binding = saved["binding"]
         if binding["config"] != config.config_hash():
-            profiles = [config]
             if config.risk.allocation or saved.get("allocation"):
-                # 仅跨日读取旧策略，禁止按新方案重算旧仓或改变未结单。
+                # 先还原原账本的分配规则，再组合历史排名、隔夜和风控参数。
+                # 否则跨越多个版本时，旧排名会错误地继承今天的分配方案。
                 values = config.model_dump()
                 values["risk"]["allocation"] = saved.get("allocation")
                 try:
-                    profiles.append(type(config).model_validate(values))
+                    config = type(config).model_validate(values)
                 except ValueError:
                     raise RecoveryError("无法核对旧账本资金分配规则") from None
+            profiles = [config]
             if config.overnight_limits:
                 # 只为旧账本重建原绑定。切换周期不放松同日恢复或已生效止损。
                 profiles.extend(config.with_trail(mode) for mode in ("signal", "hourly", "runner")
@@ -148,8 +163,13 @@ def historical_book(config, folder, session):
                             "entry_above": threshold, "ranking": "combined", "overnight_limits": None,
                         }),
                     }))
-            # 跨日切换或回退时，均须按旧账本的原始动量配置核对完整绑定。
             if config.spread:
+                # 还原参数后继续核对动量版本，支持同一交易日边界同时变更多项。
+                prior = [historical_parameters(p, saved) for p in profiles]
+                if "strategy_parameters" in saved:
+                    profiles = prior
+                else:
+                    profiles.extend(p for p in prior if p not in profiles)
                 other = "original" if config.spread.entry_momentum == "rsi65" else "rsi65"
                 profiles += [p.model_copy(update={
                     "spread": p.spread.model_copy(update={"entry_momentum": other}),
@@ -160,7 +180,8 @@ def historical_book(config, folder, session):
                         for short in (False, True))
             baseline = next((c for c in variants if binding["config"] == c.config_hash()), None)
             if not baseline:
-                raise RecoveryError("旧账本的策略参数与已知配置不一致")
+                raise RecoveryError(f"{session.date} 旧账本的策略参数与已知配置不一致，"
+                                    "请核对该日原始配置，勿改写账本绑定")
             config = baseline
     return BrokerBook(config, folder, session)
 

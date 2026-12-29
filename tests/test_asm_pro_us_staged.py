@@ -10,7 +10,7 @@ import unittest
 
 import pandas as pd
 
-from tests.test_asm_pro_us import ENHANCED, PACKAGE, config
+from tests.test_asm_pro_us import FORMAL, PACKAGE, config
 from tests.test_asm_pro_us_market import FIRST, MINUTE, NORMAL, SYMBOL, events, source
 from tests.test_asm_pro_us_original import bar, sample
 from tests.test_asm_pro_us_universe import A, SESSIONS, history
@@ -18,7 +18,7 @@ from tests.test_asm_pro_us_universe import A, SESSIONS, history
 
 api = import_module(f"{PACKAGE}.strategy.enhanced")
 indicators = import_module(f"{PACKAGE}.strategy.indicators")
-simple = config.load_config(ENHANCED.with_name("simple.json"))
+simple = config.load_config(FORMAL.with_name("simple.json"))
 # 保持上一版观察回踩规则的回归用例独立于默认运行模式。
 settings = simple.model_copy(update={"two_stage": config.TwoStage(min_score=50, watch_bars=3)})
 

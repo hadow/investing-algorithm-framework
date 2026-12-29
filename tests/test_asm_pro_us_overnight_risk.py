@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.test_asm_pro_us import PACKAGE
+from tests.test_asm_pro_us import FORMAL, PACKAGE, config
 from tests.test_asm_pro_us_backtest import HALF, NORMAL, plan
 from tests.test_asm_pro_us_directions import (
     A, B, FIRST, MINUTE, T, archive, base, batch, candle, cli, sample,
@@ -240,6 +240,7 @@ def test_cli_uses_current_profile_with_isolated_inputs(monkeypatch, frozen):
     monkeypatch.setattr(study, "compare", lambda profile, days, reference=None: (profile, days, reference))
     args = ["--overnight-risk", "--start", str(FIRST.date), "--end", str(NORMAL.date)]
     profile, days, reference = cli.main(args + (["--frozen-momentum"] if frozen else []))
-    assert profile == base and len(days) == 2 and reference == ("ref" if frozen else None)
+    assert profile == config.load_config(FORMAL)
+    assert len(days) == 2 and reference == ("ref" if frozen else None)
     with pytest.raises(SystemExit):
         cli.main(args + ["--source", "depth"])

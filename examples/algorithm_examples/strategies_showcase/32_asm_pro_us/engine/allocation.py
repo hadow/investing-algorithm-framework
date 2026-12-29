@@ -4,6 +4,9 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from math import ceil, floor, fsum, isfinite
 
+from ..market import MINUTE
+from ..strategy.space import net_space
+
 
 @dataclass(frozen=True)
 class Plan:
@@ -40,14 +43,19 @@ def plan_batch(book, candidates, at, equity):
             plans[symbol] = Plan(0, 0, 0)
             continue
         minimum = max(lot, ceil(units * Decimal(str(rule.min_weight))) * lot)
-        # 宽止损导致的自然小仓只允许按原风险上限下单，绝不为凑门槛加仓。
+        if rule.strict_minimum and review.shares < minimum:
+            # 风控下买不到最低规模就跳过，绝不抬高风险预算凑金额。
+            plans[symbol] = Plan(review.shares, minimum, 0)
+            continue
         minimum = min(minimum, review.shares)
         plans[symbol] = Plan(review.shares, minimum, review.shares)
         demand.append((symbol, lot, review.space))
-    if rule.method == "ranked":
+    if rule.method in ("ranked", "minimum"):
         return plans
 
     state = book.portfolio()
+    if rule.method == "balanced":
+        return distribute(book, candidates, plans, state)
     # 单独也达不到最低规模的候选不占名额，避免一只高价股阻塞整个批次。
     viable = []
     for symbol, lot, space in demand:
@@ -72,3 +80,94 @@ def plan_batch(book, candidates, at, equity):
         symbol, _, _ = demand.pop()
         plans[symbol] = replace(plans[symbol], shares=0)
     return plans
+
+
+def distribute(book, candidates, plans, state):
+    """按排名先为可行订单留足下限，再按尚未满足的需求同比分配，最后回收整股舍入余量。"""
+    cash, risk = state["entry_cash"], state["remaining_risk"]
+    selected = []
+
+    def cost(candidate, quantity):
+        p = candidate.levels
+        return net_space(p.entry, p.stop, p.target, book.config.fee_bps, direction=p.direction,
+                         min_rr=book.config.min_rr, quantity=quantity, order_fee=book.order_fee)
+
+    for candidate in candidates:
+        s = candidate.symbol
+        plan = plans.get(s)
+        if not plan or not plan.shares:
+            continue
+        low = cost(candidate, plan.minimum)
+        if not low.passed or low.entry_cost > cash or low.order_risk > risk:
+            plans[s] = replace(plan, shares=0)
+            continue
+        cash -= low.entry_cost
+        risk -= low.order_risk
+        selected.append((candidate, low, cost(candidate, plan.target)))
+        plans[s] = replace(plan, shares=plan.minimum)
+
+    need_cash = fsum(high.entry_cost - low.entry_cost for _, low, high in selected)
+    need_risk = fsum(high.order_risk - low.order_risk for _, low, high in selected)
+    fraction = min(1, cash / need_cash if need_cash > 0 else 1,
+                   risk / need_risk if need_risk > 0 else 1)
+    # 用整单费用复核增量，不能将固定佣金乘以追加股数。
+    for residual in (False, True):
+        for candidate, low, _ in selected:
+            s = candidate.symbol
+            plan = plans[s]
+            lot = book.lot_for(s)
+            lots = (plan.target - plan.shares) // lot
+            if not residual:
+                lots = floor(lots * fraction)
+            if not lots:
+                continue
+            before = cost(candidate, plan.shares) if residual else low
+            # 剩余预算可容纳的最大整手增量。
+            left, right = 0, lots
+            while left < right:
+                mid = (left + right + 1) // 2
+                after = cost(candidate, plan.shares + mid * lot)
+                if (after.passed and after.entry_cost - before.entry_cost <= cash
+                        and after.order_risk - before.order_risk <= risk):
+                    left = mid
+                else:
+                    right = mid - 1
+            if left:
+                qty = plan.shares + left * lot
+                after = cost(candidate, qty)
+                cash -= after.entry_cost - before.entry_cost
+                risk -= after.order_risk - before.order_risk
+                plans[s] = replace(plan, shares=qty)
+    return plans
+
+
+def review_pending(book, at, rejected, equity):
+    """一批至多申请撤一笔老买单，只有确认后才释放预算，本批不追单。"""
+    rule = getattr(book.config.risk, "allocation", None)
+    if not rule or not rule.review_minutes or not rejected or book.locked or book.stale:
+        return
+    state = book.portfolio()
+    capital = min(equity, book.equity, book.config.risk.capital)
+    pending = sorted(book.working.values(), key=lambda o: o.signal_at)
+    for order in pending:
+        if (not order.opening or order.side != "buy" or order.filled
+                or at - order.signal_at < rule.review_minutes * MINUTE):
+            continue
+        remote = getattr(book, "remote", {}).get(order.id, {})
+        if remote.get("cancel") or remote.get("uncertain") or remote.get("cancel_sent"):
+            continue
+        for candidate, plan in rejected:
+            if not plan or plan.target < plan.minimum or not plan.minimum:
+                continue
+            levels = candidate.levels
+            minimum = net_space(levels.entry, levels.stop, levels.target, book.config.fee_bps,
+                                direction=levels.direction, min_rr=book.config.min_rr,
+                                quantity=plan.minimum, order_fee=book.order_fee)
+            if (minimum.passed and levels.direction == 1
+                    and state["entry_cash"] < minimum.entry_cost <= state["entry_cash"] + order.cash
+                    and minimum.order_risk <= min(state["remaining_risk"],
+                                                  capital * book.config.risk.risk_per_trade)):
+                book.record(at, "cash_timeout", order, blocked_symbol=candidate.symbol,
+                            age_minutes=(at - order.signal_at) / MINUTE)
+                book.cancel(order, at, "cash_timeout", "timeout")
+                return
